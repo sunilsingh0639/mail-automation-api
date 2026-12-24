@@ -52,9 +52,9 @@ public class EmailHistoryController(CareerMailerDbContext db, ICurrentUserServic
         if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
             query = query.Where(x => x.SubmissionStatus.ToLower() == status.ToLower());
         var rows = await query.OrderByDescending(x => x.CreatedDate).ToListAsync();
-        var csv = new StringBuilder("Recipient,Subject,Status,GmailMessageId,SentDate,Error\r\n");
+        var csv = new StringBuilder("Recipient,Subject,Status,MessageId,SentDate,Error\r\n");
         foreach (var row in rows)
-            csv.AppendLine($"{Csv(row.RecipientEmail)},{Csv(row.Subject)},{Csv(row.SubmissionStatus)},{Csv(row.GmailMessageId)},{Csv(row.SentDate?.ToString("O"))},{Csv(row.ErrorMessage)}");
+            csv.AppendLine($"{Csv(row.RecipientEmail)},{Csv(row.Subject)},{Csv(row.SubmissionStatus)},{Csv(row.MessageId)},{Csv(row.SentDate?.ToString("O"))},{Csv(row.ErrorMessage)}");
         return File(Encoding.UTF8.GetBytes(csv.ToString()), "text/csv", "careermailer-history.csv");
     }
 

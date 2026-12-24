@@ -14,8 +14,9 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddDataProtection();
-builder.Services.AddHttpClient();
-builder.Services.AddScoped<IEmailMessageSender, GmailSmtpMessageSender>();
+builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("Smtp"));
+builder.Services.Configure<ApplicationAuthSettings>(builder.Configuration.GetSection("ApplicationAuth"));
+builder.Services.AddScoped<IEmailMessageSender, SmtpEmailSender>();
 builder.Services.AddSingleton<MimeMessageFactory>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
@@ -73,6 +74,16 @@ builder.Services.AddRateLimiter(options =>
         policy.Window = TimeSpan.FromMinutes(1);
         policy.QueueLimit = 0;
     });
+    options.AddPolicy("login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 });
 
 var app = builder.Build();

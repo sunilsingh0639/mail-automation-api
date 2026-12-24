@@ -130,11 +130,11 @@ namespace mail_automation.Migrations
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<string>("GmailMessageId")
-                        .HasColumnType("nvarchar(max)");
-
                     b.Property<int?>("MailTemplateId")
                         .HasColumnType("int");
+
+                    b.Property<string>("MessageId")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("RecipientEmail")
                         .IsRequired()
@@ -174,50 +174,6 @@ namespace mail_automation.Migrations
                     b.HasIndex("UserId", "CreatedDate");
 
                     b.ToTable("EmailHistory");
-                });
-
-            modelBuilder.Entity("mail_automation.Entities.GoogleAccount", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
-
-                    b.Property<string>("AccessTokenEncrypted")
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<DateTime?>("AccessTokenExpiresAt")
-                        .HasColumnType("datetime2");
-
-                    b.Property<DateTime>("CreatedDate")
-                        .HasColumnType("datetime2");
-
-                    b.Property<string>("Email")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<bool>("IsConnected")
-                        .HasColumnType("bit");
-
-                    b.Property<string>("RefreshTokenEncrypted")
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<string>("Scope")
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<DateTime>("UpdatedDate")
-                        .HasColumnType("datetime2");
-
-                    b.Property<int>("UserId")
-                        .HasColumnType("int");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("UserId")
-                        .IsUnique();
-
-                    b.ToTable("GoogleAccounts");
                 });
 
             modelBuilder.Entity("mail_automation.Entities.MailTemplate", b =>
@@ -345,9 +301,6 @@ namespace mail_automation.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
 
-                    b.Property<string>("GoogleSubject")
-                        .HasColumnType("nvarchar(450)");
-
                     b.Property<string>("PictureUrl")
                         .HasColumnType("nvarchar(max)");
 
@@ -358,10 +311,6 @@ namespace mail_automation.Migrations
 
                     b.HasIndex("Email")
                         .IsUnique();
-
-                    b.HasIndex("GoogleSubject")
-                        .IsUnique()
-                        .HasFilter("[GoogleSubject] IS NOT NULL");
 
                     b.ToTable("Users");
                 });
@@ -409,17 +358,6 @@ namespace mail_automation.Migrations
                 });
 
             modelBuilder.Entity("mail_automation.Entities.EmailHistory", b =>
-                {
-                    b.HasOne("mail_automation.Entities.User", "User")
-                        .WithMany()
-                        .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("User");
-                });
-
-            modelBuilder.Entity("mail_automation.Entities.GoogleAccount", b =>
                 {
                     b.HasOne("mail_automation.Entities.User", "User")
                         .WithMany()

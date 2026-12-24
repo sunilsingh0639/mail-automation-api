@@ -5,23 +5,26 @@ using mail_automation.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace mail_automation.Controllers;
 
 [ApiController]
 [Authorize]
 [Route("api/settings")]
-public class SettingsController(CareerMailerDbContext db, ICurrentUserService current) : ControllerBase
+public class SettingsController(
+    CareerMailerDbContext db,
+    ICurrentUserService current,
+    IOptions<SmtpSettings> smtpOptions) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> Get()
     {
         var settings = await db.UserSettings.FirstOrDefaultAsync(x => x.UserId == current.UserId);
-        var account = await db.GoogleAccounts.FirstOrDefaultAsync(x => x.UserId == current.UserId);
         return Ok(new ApiResponse<object>(true, "Settings loaded", new
         {
             senderDisplayName = settings?.SenderDisplayName ?? "",
-            connectedGmailAccount = account?.IsConnected == true ? account.Email : null,
+            senderEmail = smtpOptions.Value.SenderEmail,
             defaultMailTemplateId = settings?.DefaultMailTemplateId,
             defaultResumeId = settings?.DefaultResumeId,
             emailSignature = settings?.EmailSignature ?? "",

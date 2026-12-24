@@ -20,8 +20,10 @@ public class DashboardController(CareerMailerDbContext db, ICurrentUserService c
         {
             TotalEmailsSent = await history.CountAsync(),
             SuccessfulEmailSubmissions = await history.CountAsync(x => x.SubmissionStatus.ToLower() == "sent"),
-            FailedEmails = await history.CountAsync(x => x.SubmissionStatus.ToLower() == "failed"),
-            PendingEmails = await history.CountAsync(x => x.SubmissionStatus.ToLower() == "pending"),
+            FailedEmails = await history.CountAsync(x =>
+                x.SubmissionStatus.ToLower() == "failed" || x.SubmissionStatus.ToLower() == "unknown"),
+            PendingEmails = await history.CountAsync(x =>
+                x.SubmissionStatus.ToLower() == "pending" || x.SubmissionStatus.ToLower() == "processing"),
             TotalMailTemplates = await db.MailTemplates.CountAsync(x => x.UserId == current.UserId && x.IsActive),
             TotalUploadedResumes = await db.Resumes.CountAsync(x => x.UserId == current.UserId && x.IsActive),
             UniqueRecipients = await history.Select(x => x.RecipientEmail).Distinct().CountAsync()
@@ -42,7 +44,9 @@ public class DashboardController(CareerMailerDbContext db, ICurrentUserService c
             {
                 date = date.ToString("MMM d"),
                 sent = day.Count(x => x.SubmissionStatus.Equals("Sent", StringComparison.OrdinalIgnoreCase)),
-                failed = day.Count(x => x.SubmissionStatus.Equals("Failed", StringComparison.OrdinalIgnoreCase))
+                failed = day.Count(x =>
+                    x.SubmissionStatus.Equals("Failed", StringComparison.OrdinalIgnoreCase) ||
+                    x.SubmissionStatus.Equals("Unknown", StringComparison.OrdinalIgnoreCase))
             };
         });
         var status = await db.EmailHistory.Where(x => x.UserId == current.UserId)

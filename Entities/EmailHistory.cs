@@ -13,7 +13,7 @@ public class EmailHistory
     public int? ResumeId { get; set; }
     public string? ResumeFileName { get; set; }
     public int ResumeVersion { get; set; }
-    public string? GmailMessageId { get; set; }
+    public string? MessageId { get; set; }
     public string SubmissionStatus { get; set; } = "Pending";
     public string? ErrorMessage { get; set; }
     public DateTime? SentDate { get; set; }

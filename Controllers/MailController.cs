@@ -6,9 +6,9 @@ using mail_automation.DTOs;
 using mail_automation.Entities;
 using mail_automation.Services;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace mail_automation.Controllers;
 
@@ -18,10 +18,9 @@ namespace mail_automation.Controllers;
 public class MailController(
     CareerMailerDbContext db,
     ICurrentUserService current,
-    IDataProtectionProvider protection,
-    IHttpClientFactory httpFactory,
     IEmailMessageSender emailSender,
     MimeMessageFactory mimeFactory,
+    IOptions<SmtpSettings> smtpOptions,
     ILogger<MailController> logger) : ControllerBase
 {
     [HttpPost("preview")]
@@ -101,12 +100,16 @@ public class MailController(
             return BadRequest(new ApiResponse<object>(false, "This endpoint accepts exactly one unique recipient", null));
         if (!requireSingleRecipient && recipients.Count > 100)
             return BadRequest(new ApiResponse<object>(false, "A batch can contain at most 100 unique recipients", null));
-
         var requestHash = ComputeRequestHash(request, recipients);
         var existing = await db.EmailBatches.FirstOrDefaultAsync(
             x => x.UserId == current.UserId && x.IdempotencyKey == idempotencyKey);
         if (existing != null)
             return await IdempotentResponse(existing, requestHash);
+
+        if (string.IsNullOrWhiteSpace(smtpOptions.Value.SenderEmail) ||
+            string.IsNullOrWhiteSpace(smtpOptions.Value.AppPassword))
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new ApiResponse<object>(false, "SMTP sender settings are not configured.", null));
 
         var template = await ResolveTemplateAsync(request);
         var resume = await ResolveResumeAsync(request);
@@ -126,22 +129,14 @@ public class MailController(
             return BadRequest(new ApiResponse<object>(false, exception.Message, null));
         }
 
-        var account = await db.GoogleAccounts.Include(x => x.User)
-            .FirstOrDefaultAsync(x => x.UserId == current.UserId && x.IsConnected);
-        if (account == null) return Conflict(new ApiResponse<object>(false, "Gmail account is not connected", null));
-        if (account.Scope?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("https://mail.google.com/", StringComparer.Ordinal) != true)
-            return Conflict(new ApiResponse<object>(false, "Reconnect Gmail and approve the required Gmail SMTP access.", null));
-
-        var tokenProtector = protection.CreateProtector("CareerMailer.GoogleOAuth.Tokens");
-        var accessToken = account.AccessTokenEncrypted == null
-            ? null
-            : tokenProtector.Unprotect(account.AccessTokenEncrypted);
-        if (account.AccessTokenExpiresAt <= DateTime.UtcNow && !string.IsNullOrWhiteSpace(account.RefreshTokenEncrypted))
-        {
-            accessToken = await RefreshTokenAsync(account, tokenProtector);
-        }
-        if (string.IsNullOrWhiteSpace(accessToken))
-            return Conflict(new ApiResponse<object>(false, "Gmail authorization is expired. Reconnect the account.", null));
+        var sender = await current.GetAuthenticatedUserAsync(db);
+        if (sender == null)
+            return Unauthorized(new ApiResponse<object>(false, "Authenticated user record not found.", null));
+        var senderDisplayName = await db.UserSettings
+            .Where(x => x.UserId == current.UserId)
+            .Select(x => x.SenderDisplayName)
+            .FirstOrDefaultAsync();
+        var senderEmail = smtpOptions.Value.SenderEmail.Trim();
 
         var batch = new EmailBatch
         {
@@ -157,7 +152,7 @@ public class MailController(
         {
             UserId = current.UserId,
             BatchId = batch.BatchId,
-            SenderEmail = account.Email,
+            SenderEmail = senderEmail,
             RecipientEmail = recipient,
             Subject = subject,
             Body = bodyHtml,
@@ -189,45 +184,44 @@ public class MailController(
             try
             {
                 var mime = await mimeFactory.CreateAsync(
-                    account.Email,
-                    account.User?.DisplayName,
+                    senderEmail,
+                    string.IsNullOrWhiteSpace(senderDisplayName) ? sender.DisplayName : senderDisplayName,
                     history.RecipientEmail,
                     subject,
                     bodyText,
                     bodyHtml,
                     resume,
                     HttpContext.RequestAborted);
-                history.GmailMessageId = await emailSender.SendAsync(
-                    accessToken,
+                history.MessageId = await emailSender.SendAsync(
                     mime,
                     HttpContext.RequestAborted);
                 history.SubmissionStatus = "Sent";
                 history.SentDate = DateTime.UtcNow;
                 batch.SentCount++;
             }
-            catch (GmailSendException exception)
+            catch (SmtpSendException exception)
             {
-                history.SubmissionStatus = exception.Kind == GmailSendFailureKind.Unknown ? "Unknown" : "Failed";
+                history.SubmissionStatus = exception.Kind == SmtpSendFailureKind.Unknown ? "Unknown" : "Failed";
                 history.ErrorMessage = exception.Message;
-                if (exception.Kind == GmailSendFailureKind.Unknown) batch.UnknownCount++;
+                if (exception.Kind == SmtpSendFailureKind.Unknown) batch.UnknownCount++;
                 else batch.FailedCount++;
-                stopped = exception.Kind is GmailSendFailureKind.Authorization or GmailSendFailureKind.Quota or GmailSendFailureKind.Unknown;
+                stopped = exception.Kind != SmtpSendFailureKind.Rejected;
             }
             catch (HttpRequestException)
             {
                 history.SubmissionStatus = "Unknown";
-                history.ErrorMessage = "Gmail's response was inconclusive. Check submission status before retrying.";
+                history.ErrorMessage = "SMTP did not confirm whether the message was accepted. Check submission status before retrying.";
                 batch.UnknownCount++;
                 stopped = true;
-                logger.LogWarning("Gmail request outcome is unknown for a submission.");
+                logger.LogWarning("SMTP submission outcome is unknown.");
             }
             catch (TaskCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
             {
                 history.SubmissionStatus = "Unknown";
-                history.ErrorMessage = "Gmail's response was inconclusive. Check submission status before retrying.";
+                history.ErrorMessage = "SMTP did not confirm whether the message was accepted. Check submission status before retrying.";
                 batch.UnknownCount++;
                 stopped = true;
-                logger.LogWarning("Gmail request timed out; submission outcome is unknown.");
+                logger.LogWarning("SMTP submission timed out; outcome is unknown.");
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidDataException or FileNotFoundException)
             {
@@ -238,7 +232,7 @@ public class MailController(
             catch (Exception exception)
             {
                 history.SubmissionStatus = "Unknown";
-                history.ErrorMessage = "Gmail's response was inconclusive. Check submission status before retrying.";
+                history.ErrorMessage = "SMTP did not confirm whether the message was accepted. Check Email History before retrying.";
                 batch.UnknownCount++;
                 stopped = true;
                 logger.LogError("Unexpected send outcome. ExceptionType={ExceptionType}", exception.GetType().Name);
@@ -247,6 +241,17 @@ public class MailController(
             batch.PendingCount--;
             await db.SaveChangesAsync(CancellationToken.None);
             if (stopped) break;
+            if (index < recipients.Count - 1)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), HttpContext.RequestAborted);
+                }
+                catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
         }
 
         batch.Status = batch.PendingCount > 0
@@ -266,7 +271,7 @@ public class MailController(
             batch.FailedCount,
             batch.UnknownCount,
             batch.PendingCount,
-            results = histories.Select(x => new { recipient = x.RecipientEmail, status = x.SubmissionStatus, x.GmailMessageId, x.ErrorMessage })
+            results = histories.Select(x => new { recipient = x.RecipientEmail, status = x.SubmissionStatus, x.MessageId, x.ErrorMessage })
         }));
     }
 
@@ -291,7 +296,7 @@ public class MailController(
             batch.FailedCount,
             batch.UnknownCount,
             batch.PendingCount,
-            results = histories.Select(x => new { recipient = x.RecipientEmail, status = x.SubmissionStatus, x.GmailMessageId, x.ErrorMessage })
+            results = histories.Select(x => new { recipient = x.RecipientEmail, status = x.SubmissionStatus, x.MessageId, x.ErrorMessage })
         }));
     }
 
@@ -303,7 +308,9 @@ public class MailController(
     private async Task<Resume?> ResolveResumeAsync(SendMailRequest request) =>
         request.ResumeId.HasValue
             ? await db.Resumes.FirstOrDefaultAsync(x => x.Id == request.ResumeId && x.UserId == current.UserId && x.IsActive)
-            : await db.Resumes.FirstOrDefaultAsync(x => x.UserId == current.UserId && x.IsDefault && x.IsActive);
+            : await db.Resumes.Where(x => x.UserId == current.UserId && x.IsActive)
+                .OrderByDescending(x => x.UploadedAt)
+                .FirstOrDefaultAsync();
 
     private static List<string> ValidateRecipients(List<string>? recipients) =>
         (recipients ?? [])
@@ -327,27 +334,4 @@ public class MailController(
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
     }
 
-    private async Task<string?> RefreshTokenAsync(GoogleAccount account, IDataProtector protector)
-    {
-        if (string.IsNullOrWhiteSpace(account.RefreshTokenEncrypted)) return null;
-        var refreshToken = protector.Unprotect(account.RefreshTokenEncrypted);
-        var form = new Dictionary<string, string>
-        {
-            ["client_id"] = HttpContext.RequestServices.GetRequiredService<IConfiguration>()["GoogleOAuth:ClientId"] ?? "",
-            ["client_secret"] = HttpContext.RequestServices.GetRequiredService<IConfiguration>()["GoogleOAuth:ClientSecret"] ?? "",
-            ["refresh_token"] = refreshToken,
-            ["grant_type"] = "refresh_token"
-        };
-        var response = await httpFactory.CreateClient().PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(form));
-        if (!response.IsSuccessStatusCode) return null;
-        using var doc = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var accessToken = doc.RootElement.GetProperty("access_token").GetString();
-        var expires = doc.RootElement.TryGetProperty("expires_in", out var expiresElement) ? expiresElement.GetInt32() : 3600;
-        account.AccessTokenEncrypted = protector.Protect(accessToken ?? "");
-        account.AccessTokenExpiresAt = DateTime.UtcNow.AddSeconds(expires - 60);
-        if (doc.RootElement.TryGetProperty("scope", out var scopeElement) && !string.IsNullOrWhiteSpace(scopeElement.GetString()))
-            account.Scope = scopeElement.GetString();
-        await db.SaveChangesAsync();
-        return accessToken;
-    }
 }

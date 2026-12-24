@@ -5,4 +5,5 @@ public record ApiResponse<T>(bool Success, string Message, T? Data, List<string>
 public record MailTemplateRequest(string TemplateName, string EmailSubject, string EmailBodyHtml, string EmailBodyPlainText, bool IsDefault = false);
 public record ResumeMetadataRequest(string ResumeName, bool IsDefault);
 public record SendMailRequest(List<string>? Recipients, int? TemplateId, int? ResumeId, string? Subject, string? BodyHtml, string? BodyText);
+public record LoginRequest(string? Email, string? Password);
 public record SettingsRequest(string SenderDisplayName, int? DefaultMailTemplateId, int? DefaultResumeId, string EmailSignature, bool DuplicateEmailProtection, bool EmailConfirmationPreferences);
