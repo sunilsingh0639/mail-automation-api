@@ -3,6 +3,7 @@ namespace mail_automation.Services;
 public interface IEmailMessageSender
 {
     Task<string> SendAsync(byte[] mimeMessage, CancellationToken cancellationToken = default);
+    Task<string> SendAsync(byte[] mimeMessage, SmtpSettings settings, CancellationToken cancellationToken = default);
 }
 
 public enum SmtpSendFailureKind

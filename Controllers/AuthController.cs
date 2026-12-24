@@ -21,7 +21,6 @@ namespace mail_automation.Controllers;
 public class AuthController(
     CareerMailerDbContext db,
     IOptions<ApplicationAuthSettings> authOptions,
-    IOptions<SmtpSettings> smtpOptions,
     ILogger<AuthController> logger) : ControllerBase
 {
     [HttpGet("session")]
@@ -40,11 +39,18 @@ public class AuthController(
         if (User.Identity?.IsAuthenticated == true && user == null)
             await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
+        string? senderEmail = null;
+        if (user != null)
+        {
+            var smtp = await db.UserSmtpConfigurations.FirstOrDefaultAsync(x => x.UserId == user.Id);
+            if (smtp?.IsConfigured == true) senderEmail = smtp.SenderEmail;
+        }
+
         return Ok(new ApiResponse<object>(true, "Session loaded", new
         {
             authenticated = user != null,
             user = user == null ? null : new { email = user.Email, name = user.DisplayName },
-            senderEmail = smtpOptions.Value.SenderEmail
+            senderEmail
         }));
     }
 
@@ -90,10 +96,12 @@ public class AuthController(
             new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8) });
 
         logger.LogInformation("Application operator signed in.");
+        var smtp = await db.UserSmtpConfigurations.FirstOrDefaultAsync(x => x.UserId == user.Id);
+        var senderEmail = smtp?.IsConfigured == true ? smtp.SenderEmail : null;
         return Ok(new ApiResponse<object>(true, "Signed in.", new
         {
             user = new { email = user.Email, name = user.DisplayName },
-            senderEmail = smtpOptions.Value.SenderEmail
+            senderEmail
         }));
     }
 

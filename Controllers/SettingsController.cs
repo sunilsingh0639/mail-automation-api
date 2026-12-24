@@ -5,7 +5,6 @@ using mail_automation.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace mail_automation.Controllers;
 
@@ -14,17 +13,18 @@ namespace mail_automation.Controllers;
 [Route("api/settings")]
 public class SettingsController(
     CareerMailerDbContext db,
-    ICurrentUserService current,
-    IOptions<SmtpSettings> smtpOptions) : ControllerBase
+    ICurrentUserService current) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> Get()
     {
         var settings = await db.UserSettings.FirstOrDefaultAsync(x => x.UserId == current.UserId);
+        var smtp = await db.UserSmtpConfigurations.FirstOrDefaultAsync(x => x.UserId == current.UserId);
+        var user = await current.GetAuthenticatedUserAsync(db);
         return Ok(new ApiResponse<object>(true, "Settings loaded", new
         {
             senderDisplayName = settings?.SenderDisplayName ?? "",
-            senderEmail = smtpOptions.Value.SenderEmail,
+            senderEmail = smtp?.IsConfigured == true ? smtp.SenderEmail : null,
             defaultMailTemplateId = settings?.DefaultMailTemplateId,
             defaultResumeId = settings?.DefaultResumeId,
             emailSignature = settings?.EmailSignature ?? "",

@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.DataProtection;
 
 namespace mail_automation.Controllers;
 
@@ -20,7 +21,7 @@ public class MailController(
     ICurrentUserService current,
     IEmailMessageSender emailSender,
     MimeMessageFactory mimeFactory,
-    IOptions<SmtpSettings> smtpOptions,
+    IDataProtectionProvider dataProtectionProvider,
     ILogger<MailController> logger) : ControllerBase
 {
     [HttpPost("preview")]
@@ -106,10 +107,31 @@ public class MailController(
         if (existing != null)
             return await IdempotentResponse(existing, requestHash);
 
-        if (string.IsNullOrWhiteSpace(smtpOptions.Value.SenderEmail) ||
-            string.IsNullOrWhiteSpace(smtpOptions.Value.AppPassword))
+        var smtpConfiguration = await db.UserSmtpConfigurations
+            .FirstOrDefaultAsync(x => x.UserId == current.UserId);
+        if (smtpConfiguration == null ||
+            !smtpConfiguration.IsConfigured ||
+            !smtpConfiguration.IsEnabled ||
+            smtpConfiguration.RequiresReauthentication)
             return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new ApiResponse<object>(false, "SMTP sender settings are not configured.", null));
+                new ApiResponse<object>(false, "SMTP_NOT_CONFIGURED", null));
+
+        string appPassword;
+        try
+        {
+            appPassword = dataProtectionProvider
+                .CreateProtector("CareerMailer.UserSmtp.AppPassword.v1")
+                .Unprotect(smtpConfiguration.AppPasswordEncrypted);
+        }
+        catch (Exception)
+        {
+            smtpConfiguration.RequiresReauthentication = true;
+            smtpConfiguration.IsConfigured = false;
+            smtpConfiguration.UpdatedDate = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new ApiResponse<object>(false, "SMTP_REAUTHENTICATION_REQUIRED", null));
+        }
 
         var template = await ResolveTemplateAsync(request);
         var resume = await ResolveResumeAsync(request);
@@ -136,7 +158,18 @@ public class MailController(
             .Where(x => x.UserId == current.UserId)
             .Select(x => x.SenderDisplayName)
             .FirstOrDefaultAsync();
-        var senderEmail = smtpOptions.Value.SenderEmail.Trim();
+        var senderEmail = smtpConfiguration.SenderEmail.Trim();
+        if (!string.Equals(senderEmail, sender.Email, StringComparison.OrdinalIgnoreCase))
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new ApiResponse<object>(false, "SMTP sender does not belong to the authenticated user.", null));
+        var smtpSettings = new SmtpSettings
+        {
+            Host = smtpConfiguration.Host,
+            Port = smtpConfiguration.Port,
+            SenderEmail = senderEmail,
+            AppPassword = appPassword,
+            Timeout = 60000
+        };
 
         var batch = new EmailBatch
         {
@@ -194,6 +227,7 @@ public class MailController(
                     HttpContext.RequestAborted);
                 history.MessageId = await emailSender.SendAsync(
                     mime,
+                    smtpSettings,
                     HttpContext.RequestAborted);
                 history.SubmissionStatus = "Sent";
                 history.SentDate = DateTime.UtcNow;
@@ -205,6 +239,13 @@ public class MailController(
                 history.ErrorMessage = exception.Message;
                 if (exception.Kind == SmtpSendFailureKind.Unknown) batch.UnknownCount++;
                 else batch.FailedCount++;
+                if (exception.Kind == SmtpSendFailureKind.Authentication)
+                {
+                    smtpConfiguration.RequiresReauthentication = true;
+                    smtpConfiguration.IsConfigured = false;
+                    smtpConfiguration.UpdatedDate = DateTime.UtcNow;
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }
                 stopped = exception.Kind != SmtpSendFailureKind.Rejected;
             }
             catch (HttpRequestException)

@@ -18,8 +18,16 @@ public sealed class SmtpEmailSender(
         byte[] mimeMessage,
         CancellationToken cancellationToken = default)
     {
-        var settings = options.Value;
+        if (string.IsNullOrWhiteSpace(options.Value.AppPassword))
+            throw new SmtpSendException(SmtpSendFailureKind.Configuration, "SMTP sender settings are not configured.");
+        return await SendAsync(mimeMessage, options.Value, cancellationToken);
+    }
 
+    public async Task<string> SendAsync(
+        byte[] mimeMessage,
+        SmtpSettings settings,
+        CancellationToken cancellationToken = default)
+    {
         if (string.IsNullOrWhiteSpace(settings.SenderEmail) ||
             string.IsNullOrWhiteSpace(settings.AppPassword))
         {

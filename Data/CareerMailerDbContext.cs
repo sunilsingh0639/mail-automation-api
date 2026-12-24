@@ -14,6 +14,7 @@ public class CareerMailerDbContext : DbContext
     public DbSet<EmailBatch> EmailBatches => Set<EmailBatch>();
     public DbSet<EmailBatchRecipient> EmailBatchRecipients => Set<EmailBatchRecipient>();
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();
+    public DbSet<UserSmtpConfiguration> UserSmtpConfigurations => Set<UserSmtpConfiguration>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -28,5 +29,6 @@ public class CareerMailerDbContext : DbContext
         b.Entity<EmailBatch>().HasIndex(x => new { x.UserId, x.IdempotencyKey })
             .IsUnique()
             .HasFilter("[IdempotencyKey] IS NOT NULL");
+        b.Entity<UserSmtpConfiguration>().HasIndex(x => x.UserId).IsUnique();
     }
 }
