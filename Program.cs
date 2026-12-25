@@ -1,6 +1,9 @@
 using mail_automation.Data;
 using mail_automation.Entities;
 using mail_automation.Services;
+using mail_automation.Services.JobAutomation;
+using Hangfire;
+using Hangfire.SqlServer;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
@@ -21,6 +24,10 @@ builder.Services.Configure<ApplicationAuthSettings>(builder.Configuration.GetSec
 builder.Services.Configure<SuperAdminSettings>(builder.Configuration.GetSection("SuperAdmin"));
 builder.Services.AddScoped<IEmailMessageSender, SmtpEmailSender>();
 builder.Services.AddSingleton<MimeMessageFactory>();
+
+// Job Automation services (isolated — no impact on existing services)
+builder.Services.AddScoped<IJobMatchingService, JobMatchingService>();
+builder.Services.AddSingleton<AutomationJobService>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {
@@ -53,6 +60,30 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
     ?? "Server=(localdb)\\MSSQLLocalDB;Database=CareerMailerDB;Trusted_Connection=True;TrustServerCertificate=True";
 builder.Services.AddDbContext<CareerMailerDbContext>(options =>
     options.UseSqlServer(connectionString));
+
+// Hangfire for Job Automation background jobs
+var jobAutomationEnabled = builder.Configuration.GetValue<bool>("JobAutomation:Enabled", true);
+if (jobAutomationEnabled)
+{
+    builder.Services.AddHangfire(cfg => cfg
+        .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+        .UseSimpleAssemblyNameTypeSerializer()
+        .UseRecommendedSerializerSettings()
+        .UseSqlServerStorage(connectionString, new SqlServerStorageOptions
+        {
+            CommandBatchMaxTimeout = TimeSpan.FromMinutes(5),
+            SlidingInvisibilityTimeout = TimeSpan.FromMinutes(5),
+            QueuePollInterval = TimeSpan.Zero,
+            UseRecommendedIsolationLevel = true,
+            DisableGlobalLocks = true
+        }));
+    builder.Services.AddHangfireServer(options =>
+    {
+        options.ServerName = "CareerMailer-JobAutomation";
+        options.WorkerCount = 2;
+        options.Queues = ["job-automation"];
+    });
+}
 
 var frontendOrigins = new[]
 {
@@ -136,6 +167,34 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseAuthorization();
+
+// Hangfire dashboard and recurring job (Job Automation only)
+if (jobAutomationEnabled)
+{
+    app.UseHangfireDashboard("/hangfire", new DashboardOptions
+    {
+        Authorization = [new Hangfire.Dashboard.LocalRequestsOnlyAuthorizationFilter()]
+    });
+
+    // 5 daily slots at IST: 09:00, 11:00, 13:00, 15:00, 17:00
+    // IST = UTC+5:30, so UTC equivalents: 03:30, 05:30, 07:30, 09:30, 11:30
+    var istSlots = new[]
+    {
+        ("job-automation-slot-1", "30 3 * * *"),
+        ("job-automation-slot-2", "30 5 * * *"),
+        ("job-automation-slot-3", "30 7 * * *"),
+        ("job-automation-slot-4", "30 9 * * *"),
+        ("job-automation-slot-5", "30 11 * * *"),
+    };
+    foreach (var (jobId, cron) in istSlots)
+    {
+        RecurringJob.AddOrUpdate<AutomationJobService>(
+            jobId,
+            queue: "job-automation",
+            methodCall: x => x.RunScheduledMatchingAsync(),
+            cronExpression: cron);
+    }
+}
 
 app.MapControllers().RequireAuthorization().RequireRateLimiting("api");
 

@@ -1,4 +1,5 @@
 using mail_automation.Entities;
+using mail_automation.Entities.JobAutomation;
 using Microsoft.EntityFrameworkCore;
 
 namespace mail_automation.Data;
@@ -17,6 +18,14 @@ public class CareerMailerDbContext : DbContext
     public DbSet<UserSmtpConfiguration> UserSmtpConfigurations => Set<UserSmtpConfiguration>();
     public DbSet<ActivityLog> ActivityLogs => Set<ActivityLog>();
 
+    // ── Job Automation (separate module — additive) ──────────────────────────
+    public DbSet<JobPreference> JobPreferences => Set<JobPreference>();
+    public DbSet<HiringPost> HiringPosts => Set<HiringPost>();
+    public DbSet<DiscoveredJob> DiscoveredJobs => Set<DiscoveredJob>();
+    public DbSet<JobApplication> JobApplications => Set<JobApplication>();
+    public DbSet<AutomationSettings> AutomationSettings => Set<AutomationSettings>();
+    public DbSet<AutomationLog> AutomationLogs => Set<AutomationLog>();
+
     protected override void OnModelCreating(ModelBuilder b)
     {
         b.Entity<User>().HasIndex(x => x.Email).IsUnique();
@@ -33,5 +42,22 @@ public class CareerMailerDbContext : DbContext
             .HasFilter("[IdempotencyKey] IS NOT NULL");
         b.Entity<UserSmtpConfiguration>().HasIndex(x => x.UserId).IsUnique();
         b.Entity<ActivityLog>().HasIndex(x => new { x.UserId, x.CreatedDate });
+
+        // Job Automation indexes
+        b.Entity<JobPreference>().HasIndex(x => x.UserId).IsUnique();
+        b.Entity<HiringPost>().HasIndex(x => new { x.UserId, x.CreatedDate });
+        b.Entity<DiscoveredJob>().HasIndex(x => new { x.UserId, x.Status });
+        b.Entity<DiscoveredJob>().HasIndex(x => new { x.UserId, x.HiringPostId });
+        b.Entity<JobApplication>().HasIndex(x => new { x.UserId, x.CreatedDate });
+        b.Entity<AutomationSettings>().HasIndex(x => x.UserId).IsUnique();
+        b.Entity<AutomationLog>().HasIndex(x => new { x.UserId, x.CreatedDate });
+        // Duplicate protection: one application per user per discovered job
+        b.Entity<JobApplication>().HasIndex(x => new { x.UserId, x.DiscoveredJobId })
+            .IsUnique()
+            .HasFilter("[Status] != 'Cancelled'");
+        // Fingerprint index for cross-source dedup
+        b.Entity<DiscoveredJob>().HasIndex(x => new { x.UserId, x.JobFingerprint })
+            .IsUnique()
+            .HasFilter("[JobFingerprint] IS NOT NULL");
     }
 }
