@@ -2,7 +2,12 @@ using System.Security.Claims;
 
 namespace mail_automation.Services;
 
-public interface ICurrentUserService { int UserId { get; } string Email { get; } }
+public interface ICurrentUserService
+{
+    int UserId { get; }
+    string Email { get; }
+    string Role { get; }
+}
 
 public class CurrentUserService(IHttpContextAccessor accessor) : ICurrentUserService
 {
@@ -27,4 +32,7 @@ public class CurrentUserService(IHttpContextAccessor accessor) : ICurrentUserSer
             return value;
         }
     }
+
+    public string Role =>
+        accessor.HttpContext?.User.FindFirstValue(ClaimTypes.Role) ?? "User";
 }

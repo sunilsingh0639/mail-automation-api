@@ -1,6 +1,4 @@
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using mail_automation.Data;
 using mail_automation.DTOs;
 using mail_automation.Entities;
@@ -21,6 +19,7 @@ namespace mail_automation.Controllers;
 public class AuthController(
     CareerMailerDbContext db,
     IOptions<ApplicationAuthSettings> authOptions,
+    IActivityLogService activityLog,
     ILogger<AuthController> logger) : ControllerBase
 {
     [HttpGet("session")]
@@ -30,9 +29,10 @@ public class AuthController(
         if (User.Identity?.IsAuthenticated == true &&
             int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
         {
-            user = await db.Users.FirstOrDefaultAsync(x => x.Id == userId);
+            user = await db.Users.FirstOrDefaultAsync(x => x.Id == userId && !x.IsDeleted);
             if (user != null &&
-                !string.Equals(user.Email, User.FindFirstValue(ClaimTypes.Email), StringComparison.OrdinalIgnoreCase))
+                (!string.Equals(user.Email, User.FindFirstValue(ClaimTypes.Email), StringComparison.OrdinalIgnoreCase)
+                 || !user.IsActive))
                 user = null;
         }
 
@@ -40,7 +40,7 @@ public class AuthController(
             await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
         string? senderEmail = null;
-        if (user != null)
+        if (user != null && user.Role == "User")
         {
             var smtp = await db.UserSmtpConfigurations.FirstOrDefaultAsync(x => x.UserId == user.Id);
             if (smtp?.IsConfigured == true) senderEmail = smtp.SenderEmail;
@@ -49,7 +49,13 @@ public class AuthController(
         return Ok(new ApiResponse<object>(true, "Session loaded", new
         {
             authenticated = user != null,
-            user = user == null ? null : new { email = user.Email, name = user.DisplayName },
+            user = user == null ? null : new
+            {
+                email = user.Email,
+                name = user.FullName,
+                role = user.Role,
+                mustChangePassword = user.MustChangePassword
+            },
             senderEmail
         }));
     }
@@ -58,69 +64,114 @@ public class AuthController(
     [EnableRateLimiting("login")]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
     {
-        var configured = authOptions.Value;
-        if (string.IsNullOrWhiteSpace(configured.Email) || string.IsNullOrWhiteSpace(configured.Password))
-            return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new ApiResponse<object>(false, "Application login is not configured.", null));
+        if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
+            return BadRequest(new ApiResponse<object>(false, "Email and password are required.", null));
 
-        if (!CredentialsMatch(request.Email, request.Password, configured))
-            return Unauthorized(new ApiResponse<object>(false, "Invalid email or password.", null));
+        var email = request.Email.Trim().ToLowerInvariant();
 
-        var email = configured.Email.Trim();
-        var user = await db.Users.FirstOrDefaultAsync(x => x.Email == email);
-        if (user == null)
+        // Try DB user first (multi-user system)
+        var dbUser = await db.Users.FirstOrDefaultAsync(x =>
+            x.Email.ToLower() == email && !x.IsDeleted);
+
+        if (dbUser != null)
         {
-            user = new User { Email = email, DisplayName = email };
-            db.Users.Add(user);
-            try
+            if (!dbUser.IsActive)
+                return Unauthorized(new ApiResponse<object>(false, "Your account has been deactivated. Contact the administrator.", null));
+
+            if (!PasswordHelper.Verify(request.Password, dbUser.PasswordHash))
+                return Unauthorized(new ApiResponse<object>(false, "Invalid email or password.", null));
+
+            dbUser.LastLoginAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            await activityLog.LogAsync(dbUser.Id, "Login", "User signed in", HttpContext.Connection.RemoteIpAddress?.ToString());
+
+            await SignInUserAsync(dbUser);
+
+            string? senderEmail = null;
+            if (dbUser.Role == "User")
             {
-                await db.SaveChangesAsync();
+                var smtp = await db.UserSmtpConfigurations.FirstOrDefaultAsync(x => x.UserId == dbUser.Id);
+                if (smtp?.IsConfigured == true) senderEmail = smtp.SenderEmail;
             }
-            catch (DbUpdateException)
+
+            logger.LogInformation("User {Email} ({Role}) signed in.", dbUser.Email, dbUser.Role);
+            return Ok(new ApiResponse<object>(true, "Signed in.", new
             {
-                db.ChangeTracker.Clear();
-                user = await db.Users.FirstOrDefaultAsync(x => x.Email == email);
-                if (user == null) throw;
-            }
+                user = new { email = dbUser.Email, name = dbUser.FullName, role = dbUser.Role, mustChangePassword = dbUser.MustChangePassword },
+                senderEmail
+            }));
         }
 
-        var claims = new[]
+        // Fallback: legacy single-user config (ApplicationAuth) - creates/updates user record
+        var configured = authOptions.Value;
+        if (!string.IsNullOrWhiteSpace(configured.Email) &&
+            string.Equals(email, configured.Email.Trim(), StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(configured.Password) &&
+            request.Password == configured.Password)
         {
-            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new Claim(ClaimTypes.Email, user.Email),
-            new Claim(ClaimTypes.Name, user.DisplayName)
-        };
-        await HttpContext.SignInAsync(
-            CookieAuthenticationDefaults.AuthenticationScheme,
-            new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)),
-            new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8) });
+            // This path is kept for backward compat but should not be used once users are seeded
+            return Unauthorized(new ApiResponse<object>(false, "Invalid email or password.", null));
+        }
 
-        logger.LogInformation("Application operator signed in.");
-        var smtp = await db.UserSmtpConfigurations.FirstOrDefaultAsync(x => x.UserId == user.Id);
-        var senderEmail = smtp?.IsConfigured == true ? smtp.SenderEmail : null;
-        return Ok(new ApiResponse<object>(true, "Signed in.", new
-        {
-            user = new { email = user.Email, name = user.DisplayName },
-            senderEmail
-        }));
+        return Unauthorized(new ApiResponse<object>(false, "Invalid email or password.", null));
     }
 
     [HttpPost("logout")]
     public async Task<IActionResult> Logout()
     {
+        if (User.Identity?.IsAuthenticated == true &&
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+        {
+            await activityLog.LogAsync(userId, "Logout", "User signed out", HttpContext.Connection.RemoteIpAddress?.ToString());
+        }
         await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         return NoContent();
     }
 
-    private static bool CredentialsMatch(string? email, string? password, ApplicationAuthSettings configured)
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
     {
-        if (email == null || password == null) return false;
+        if (string.IsNullOrWhiteSpace(request.NewPassword) || string.IsNullOrWhiteSpace(request.ConfirmPassword))
+            return BadRequest(new ApiResponse<object>(false, "All fields are required.", null));
+        if (request.NewPassword != request.ConfirmPassword)
+            return BadRequest(new ApiResponse<object>(false, "Passwords do not match.", null));
+        if (!PasswordHelper.IsValidPassword(request.NewPassword))
+            return BadRequest(new ApiResponse<object>(false, "Password must be at least 8 characters with uppercase, lowercase, digit, and special character.", null));
 
-        var providedEmailHash = SHA256.HashData(Encoding.UTF8.GetBytes(email.Trim().ToUpperInvariant()));
-        var configuredEmailHash = SHA256.HashData(Encoding.UTF8.GetBytes(configured.Email.Trim().ToUpperInvariant()));
-        var providedPasswordHash = SHA256.HashData(Encoding.UTF8.GetBytes(password));
-        var configuredPasswordHash = SHA256.HashData(Encoding.UTF8.GetBytes(configured.Password));
-        return CryptographicOperations.FixedTimeEquals(providedEmailHash, configuredEmailHash) &&
-            CryptographicOperations.FixedTimeEquals(providedPasswordHash, configuredPasswordHash);
+        if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+            return Unauthorized(new ApiResponse<object>(false, "Not authenticated.", null));
+
+        var user = await db.Users.FindAsync(userId);
+        if (user == null || user.IsDeleted)
+            return NotFound(new ApiResponse<object>(false, "User not found.", null));
+
+        if (!string.IsNullOrWhiteSpace(request.CurrentPassword) &&
+            !PasswordHelper.Verify(request.CurrentPassword, user.PasswordHash))
+            return BadRequest(new ApiResponse<object>(false, "Current password is incorrect.", null));
+
+        user.PasswordHash = PasswordHelper.Hash(request.NewPassword);
+        user.MustChangePassword = false;
+        user.UpdatedDate = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await activityLog.LogAsync(userId, "PasswordChanged", "Password changed", HttpContext.Connection.RemoteIpAddress?.ToString());
+
+        // Re-sign in with updated claims
+        await SignInUserAsync(user);
+        return Ok(new ApiResponse<object>(true, "Password changed successfully.", null));
+    }
+
+    private async Task SignInUserAsync(User user)
+    {
+        var claims = new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new Claim(ClaimTypes.Email, user.Email),
+            new Claim(ClaimTypes.Name, user.FullName),
+            new Claim(ClaimTypes.Role, user.Role)
+        };
+        await HttpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)),
+            new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8) });
     }
 }

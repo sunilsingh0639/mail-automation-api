@@ -6,6 +6,7 @@ public record MailTemplateRequest(string TemplateName, string EmailSubject, stri
 public record ResumeMetadataRequest(string ResumeName, bool IsDefault);
 public record SendMailRequest(List<string>? Recipients, int? TemplateId, int? ResumeId, string? Subject, string? BodyHtml, string? BodyText);
 public record LoginRequest(string? Email, string? Password);
+public record ChangePasswordRequest(string? CurrentPassword, string? NewPassword, string? ConfirmPassword);
 public record SettingsRequest(string SenderDisplayName, int? DefaultMailTemplateId, int? DefaultResumeId, string EmailSignature, bool DuplicateEmailProtection, bool EmailConfirmationPreferences);
 
 public record SmtpConfigurationRequest(
@@ -15,3 +16,52 @@ public record SmtpConfigurationRequest(
     string? Host,
     int? Port,
     string? SecurityType);
+
+// Admin DTOs
+public record CreateUserRequest(
+    string FullName,
+    string Email,
+    string Password,
+    string ConfirmPassword,
+    string? MobileNumber,
+    bool IsActive = true);
+
+public record UpdateUserRequest(
+    string FullName,
+    string? MobileNumber,
+    bool IsActive);
+
+public record ResetUserPasswordRequest(
+    string NewPassword,
+    string ConfirmPassword);
+
+public record AdminUserListItem(
+    int Id,
+    string FullName,
+    string Email,
+    string? MobileNumber,
+    bool IsActive,
+    string SmtpStatus,
+    bool HasResume,
+    int TotalEmails,
+    int SuccessfulEmails,
+    int FailedEmails,
+    DateTime CreatedDate,
+    DateTime? LastLoginAt);
+
+public record AdminUserDetail(
+    int Id,
+    string FullName,
+    string Email,
+    string? MobileNumber,
+    bool IsActive,
+    bool MustChangePassword,
+    string SmtpStatus,
+    bool HasResume,
+    int TotalEmails,
+    int SuccessfulEmails,
+    int FailedEmails,
+    int PendingEmails,
+    DateTime CreatedDate,
+    DateTime? LastLoginAt,
+    int? CreatedBy);

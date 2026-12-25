@@ -1,4 +1,5 @@
 using mail_automation.Data;
+using mail_automation.Entities;
 using mail_automation.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
@@ -13,9 +14,11 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
+builder.Services.AddScoped<IActivityLogService, ActivityLogService>();
 builder.Services.AddDataProtection();
 builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("Smtp"));
 builder.Services.Configure<ApplicationAuthSettings>(builder.Configuration.GetSection("ApplicationAuth"));
+builder.Services.Configure<SuperAdminSettings>(builder.Configuration.GetSection("SuperAdmin"));
 builder.Services.AddScoped<IEmailMessageSender, SmtpEmailSender>();
 builder.Services.AddSingleton<MimeMessageFactory>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -136,12 +139,73 @@ app.UseAuthorization();
 
 app.MapControllers().RequireAuthorization().RequireRateLimiting("api");
 
+// Apply migrations and seed SuperAdmin
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<CareerMailerDbContext>();
+    var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+    var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+
     if (db.Database.IsRelational())
     {
         db.Database.Migrate();
+    }
+
+    // Seed SuperAdmin (idempotent - never overwrites existing password)
+    var superAdminEmail = config["SuperAdmin:Email"]?.Trim().ToLowerInvariant();
+    var superAdminPassword = config["SuperAdmin:Password"];
+    var superAdminFullName = config["SuperAdmin:FullName"] ?? "Super Admin";
+
+    if (!string.IsNullOrWhiteSpace(superAdminEmail) && !string.IsNullOrWhiteSpace(superAdminPassword))
+    {
+        var existing = await db.Users.FirstOrDefaultAsync(x => x.Email.ToLower() == superAdminEmail);
+        if (existing == null)
+        {
+            db.Users.Add(new User
+            {
+                FullName = superAdminFullName,
+                Email = superAdminEmail,
+                PasswordHash = PasswordHelper.Hash(superAdminPassword),
+                Role = "SuperAdmin",
+                IsActive = true,
+                MustChangePassword = false,
+                CreatedDate = DateTime.UtcNow,
+                UpdatedDate = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            logger.LogInformation("SuperAdmin account seeded for {Email}.", superAdminEmail);
+        }
+        else if (existing.Role != "SuperAdmin")
+        {
+            existing.Role = "SuperAdmin";
+            existing.IsActive = true;
+            await db.SaveChangesAsync();
+            logger.LogInformation("Existing user {Email} promoted to SuperAdmin.", superAdminEmail);
+        }
+    }
+    else
+    {
+        logger.LogWarning("SuperAdmin credentials not configured. Set SuperAdmin:Email and SuperAdmin:Password in user secrets.");
+    }
+
+    // Migrate existing users that have no PasswordHash (legacy single-user system)
+    var legacyEmail = config["ApplicationAuth:Email"]?.Trim().ToLowerInvariant();
+    var legacyPassword = config["ApplicationAuth:Password"];
+    if (!string.IsNullOrWhiteSpace(legacyEmail) && !string.IsNullOrWhiteSpace(legacyPassword))
+    {
+        var legacyUsers = await db.Users.Where(x =>
+            x.Email.ToLower() == legacyEmail &&
+            (x.PasswordHash == null || x.PasswordHash == "") &&
+            x.Role == "User").ToListAsync();
+        foreach (var u in legacyUsers)
+        {
+            u.PasswordHash = PasswordHelper.Hash(legacyPassword);
+            u.IsActive = true;
+            if (string.IsNullOrWhiteSpace(u.FullName) || u.FullName == u.Email)
+                u.FullName = u.Email.Split('@')[0];
+            logger.LogInformation("Migrated legacy user {Email} with password hash.", u.Email);
+        }
+        if (legacyUsers.Count > 0) await db.SaveChangesAsync();
     }
 }
 
