@@ -117,6 +117,16 @@ public class ResumesController(CareerMailerDbContext db, ICurrentUserService cur
         return PhysicalFile(item.FilePath, item.ContentType, item.OriginalFileName);
     }
 
+    [HttpGet("{id:int}/preview")]
+    public async Task<IActionResult> Preview(int id)
+    {
+        var item = await db.Resumes.FirstOrDefaultAsync(x => x.Id == id && x.UserId == current.UserId);
+        if (item == null) return NotFound(new ApiResponse<object>(false, "Resume not found", null));
+        if (!System.IO.File.Exists(item.FilePath)) return NotFound(new ApiResponse<object>(false, "Resume file not found", null));
+        // No fileDownloadName — browser receives Content-Disposition: inline
+        return PhysicalFile(item.FilePath, item.ContentType);
+    }
+
     [HttpPut("{id:int}/set-default")]
     public async Task<IActionResult> SetDefault(int id)
     {
