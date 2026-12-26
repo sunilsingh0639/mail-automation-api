@@ -1,3 +1,4 @@
+
 using mail_automation.Data;
 using mail_automation.Entities;
 using mail_automation.Services;
@@ -7,10 +8,18 @@ using Hangfire.SqlServer;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Forwarded headers from the local Nginx reverse proxy.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+});
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
@@ -71,6 +80,7 @@ if (jobAutomationEnabled)
         .UseRecommendedSerializerSettings()
         .UseSqlServerStorage(connectionString, new SqlServerStorageOptions
         {
+            PrepareSchemaIfNecessary = builder.Environment.IsDevelopment(),
             CommandBatchMaxTimeout = TimeSpan.FromMinutes(5),
             SlidingInvisibilityTimeout = TimeSpan.FromMinutes(5),
             QueuePollInterval = TimeSpan.Zero,
@@ -131,6 +141,7 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
+app.UseForwardedHeaders();
 
 app.UseExceptionHandler(errorApp =>
 {
@@ -205,11 +216,11 @@ using (var scope = app.Services.CreateScope())
     var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
     var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
 
-    if (db.Database.IsRelational())
+    if (db.Database.IsRelational() &&
+      config.GetValue<bool>("Database:AutoMigrate"))
     {
         db.Database.Migrate();
     }
-
     // Seed SuperAdmin (idempotent - never overwrites existing password)
     var superAdminEmail = config["SuperAdmin:Email"]?.Trim().ToLowerInvariant();
     var superAdminPassword = config["SuperAdmin:Password"];
