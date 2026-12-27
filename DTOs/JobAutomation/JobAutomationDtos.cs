@@ -10,6 +10,7 @@ public record JobPreferenceDto(
     List<string> JobTypes,
     int MinExperienceYears,
     int MaxExperienceYears,
+    string CountryCode,
     bool AutoApplyEnabled,
     int DailyApplicationLimit);
 
@@ -22,7 +23,8 @@ public record SaveJobPreferenceRequest(
     int MinExperienceYears,
     int MaxExperienceYears,
     bool AutoApplyEnabled,
-    int DailyApplicationLimit);
+    int DailyApplicationLimit,
+    string CountryCode = "in");
 
 // ── Hiring Posts ──────────────────────────────────────────────────────────────
 public record HiringPostDto(
@@ -61,6 +63,14 @@ public record DiscoveredJobDto(
     string? Description,
     string? ContactEmail,
     string? SourceUrl,
+    string? SourceProvider,
+    string? ExternalJobId,
+    string? CompanyLogo,
+    string? City,
+    string? Country,
+    string? Publisher,
+    bool? IsRemote,
+    DateTime? PublishedDate,
     int MatchScore,
     List<string> MatchReasons,
     string Status,
@@ -139,6 +149,24 @@ public record PagedResult<T>(List<T> Items, int Total, int Page, int PageSize);
 public record RunMatchingRequest(int? HiringPostId);
 public record RunMatchingResult(int JobsMatched, int NewDiscoveries);
 public record FetchUrlRequest(string Url);
+public record ProviderCapabilityDto(
+    string Key,
+    string Name,
+    string CapabilityStatus,
+    string AuthenticationMethod,
+    bool JobDiscovery,
+    bool HiringPostDiscovery,
+    bool DirectApplication,
+    bool AssistedApplication,
+    bool Connected,
+    string? AccountLabel,
+    string? ErrorMessage,
+    DateTime? LastSyncDate,
+    bool ProfileAuthorized = false,
+    bool JobDiscoveryEnabled = false,
+    bool ApplicationSubmissionAuthorized = false,
+    bool AccountConnected = false);
+public record ProviderConnectionRequest(string? AccountLabel);
 //public record FetchUrlRequest(string Url);
 
 // ── Admin ─────────────────────────────────────────────────────────────────────

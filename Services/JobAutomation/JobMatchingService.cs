@@ -10,6 +10,8 @@ namespace mail_automation.Services.JobAutomation;
 public interface IJobMatchingService
 {
     Task<(int matched, int newDiscoveries)> RunMatchingAsync(int userId, int? hiringPostId, CancellationToken ct = default);
+    Task<(int score, List<string> reasons)> ScoreProviderJobAsync(
+        int userId, DiscoveredProviderJob job, CancellationToken ct = default);
 }
 
 public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingService> logger) : IJobMatchingService
@@ -26,11 +28,6 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
             return (0, 0);
         }
 
-        var jobTitles = Deserialize(prefs.JobTitles);
-        var keywords = Deserialize(prefs.Keywords);
-        var excludeKeywords = Deserialize(prefs.ExcludeKeywords);
-        var locations = Deserialize(prefs.Locations);
-
         var query = db.HiringPosts.Where(x => x.UserId == userId && x.IsActive && x.Status != "Ignored");
         if (hiringPostId.HasValue) query = query.Where(x => x.Id == hiringPostId.Value);
 
@@ -39,7 +36,7 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
 
         foreach (var post in posts)
         {
-            var (score, reasons) = ScorePost(post, jobTitles, keywords, excludeKeywords, locations);
+            var (score, reasons) = ScorePost(post, prefs);
             if (score < 20) continue;
 
             matched++;
@@ -91,14 +88,41 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
         return (matched, newDiscoveries);
     }
 
-    private static (int score, List<string> reasons) ScorePost(
-        HiringPost post,
-        List<string> jobTitles,
-        List<string> keywords,
-        List<string> excludeKeywords,
-        List<string> locations)
+    public async Task<(int score, List<string> reasons)> ScoreProviderJobAsync(
+        int userId,
+        DiscoveredProviderJob job,
+        CancellationToken ct = default)
     {
-        var searchText = $"{post.Title} {post.Description} {post.CompanyName}".ToLowerInvariant();
+        var prefs = await db.JobPreferences.FirstOrDefaultAsync(x => x.UserId == userId, ct);
+        if (prefs == null)
+            return (0, ["No job preferences are configured."]);
+
+        return ScoreCandidate(job.Title, job.Description, job.CompanyName, job.Location,
+            job.JobType, job.IsRemote, hasContactEmail: false, prefs, applyPreferenceFilters: true);
+    }
+
+    private static (int score, List<string> reasons) ScorePost(HiringPost post, JobPreference prefs) =>
+        ScoreCandidate(post.Title, post.Description, post.CompanyName,
+            post.Location, post.JobType, null, !string.IsNullOrWhiteSpace(post.ContactEmail), prefs,
+            applyPreferenceFilters: false);
+
+    private static (int score, List<string> reasons) ScoreCandidate(
+        string jobTitleText,
+        string? description,
+        string companyName,
+        string? location,
+        string? jobType,
+        bool? isRemote,
+        bool hasContactEmail,
+        JobPreference prefs,
+        bool applyPreferenceFilters)
+    {
+        var jobTitles = Deserialize(prefs.JobTitles);
+        var keywords = Deserialize(prefs.Keywords);
+        var excludeKeywords = Deserialize(prefs.ExcludeKeywords);
+        var locations = Deserialize(prefs.Locations);
+        var preferredJobTypes = Deserialize(prefs.JobTypes);
+        var searchText = $"{jobTitleText} {description} {companyName}".ToLowerInvariant();
         var reasons = new List<string>();
 
         foreach (var ex in excludeKeywords)
@@ -106,12 +130,12 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
 
         int score = 0;
 
-        foreach (var title in jobTitles)
+        foreach (var matchingTitle in jobTitles)
         {
-            if (searchText.Contains(title.ToLowerInvariant()))
+            if (searchText.Contains(matchingTitle.ToLowerInvariant()))
             {
                 score += 40;
-                reasons.Add($"Title: {title}");
+                reasons.Add($"Title: {matchingTitle}");
                 break;
             }
         }
@@ -125,11 +149,11 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
             }
         }
 
-        if (locations.Count > 0 && !string.IsNullOrWhiteSpace(post.Location))
+        if (locations.Count > 0 && !string.IsNullOrWhiteSpace(location))
         {
             foreach (var loc in locations)
             {
-                if (post.Location.Contains(loc, StringComparison.OrdinalIgnoreCase))
+                if (location.Contains(loc, StringComparison.OrdinalIgnoreCase))
                 {
                     score += 20;
                     reasons.Add($"Location: {loc}");
@@ -142,9 +166,74 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
             score += 10;
         }
 
-        if (!string.IsNullOrWhiteSpace(post.ContactEmail)) score += 10;
+        if (hasContactEmail) score += 10;
+
+        if (applyPreferenceFilters && preferredJobTypes.Count > 0 && !string.IsNullOrWhiteSpace(jobType))
+        {
+            var normalizedJobType = NormalizeJobType(jobType);
+            var normalizedPreferred = preferredJobTypes.Select(NormalizeJobType).ToList();
+            if (normalizedPreferred.Contains("remote") && isRemote == true)
+            {
+                score += 10;
+                reasons.Add("Employment type: Remote");
+            }
+            else if (normalizedPreferred.Contains(normalizedJobType))
+            {
+                score += 10;
+                reasons.Add($"Employment type: {jobType}");
+            }
+            else if (normalizedJobType.Length > 0)
+            {
+                reasons.Add($"Employment type mismatch: {jobType}");
+                return (0, reasons);
+            }
+        }
+
+        var experience = applyPreferenceFilters
+            ? ExtractExperienceRange($"{jobTitleText} {description}")
+            : null;
+        if (experience.HasValue)
+        {
+            if (experience.Value.Min > prefs.MaxExperienceYears ||
+                experience.Value.Max < prefs.MinExperienceYears)
+            {
+                reasons.Add("Experience requirement does not match your preference.");
+                return (0, reasons);
+            }
+            reasons.Add("Experience requirement is compatible.");
+            score += 10;
+        }
 
         return (Math.Min(score, 100), reasons);
+    }
+
+    private static string NormalizeJobType(string value)
+    {
+        var normalized = new string(value.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+        return normalized switch
+        {
+            "fulltime" => "fulltime",
+            "parttime" => "parttime",
+            "internship" => "internship",
+            "contractor" => "contract",
+            _ => normalized
+        };
+    }
+
+    private static (int Min, int Max)? ExtractExperienceRange(string text)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            text,
+            @"(?<min>\d{1,2})\s*(?:\+|to|-)?\s*(?<max>\d{1,2})?\s*(?:years?|yrs?)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (!match.Success || !int.TryParse(match.Groups["min"].Value, out var min))
+            return null;
+        var max = match.Groups["max"].Success &&
+                  int.TryParse(match.Groups["max"].Value, out var parsedMax)
+            ? parsedMax
+            : min;
+        return (min, Math.Max(min, max));
     }
 
     public static string ComputeFingerprint(string company, string title, string? location)

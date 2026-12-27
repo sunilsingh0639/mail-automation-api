@@ -36,7 +36,15 @@ builder.Services.AddSingleton<MimeMessageFactory>();
 
 // Job Automation services (isolated — no impact on existing services)
 builder.Services.AddScoped<IJobMatchingService, JobMatchingService>();
+builder.Services.AddScoped<IProviderJobDiscoveryService, ProviderJobDiscoveryService>();
 builder.Services.AddSingleton<AutomationJobService>();
+builder.Services.AddHttpClient("JSearch", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient("Greenhouse", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient("Lever", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient("LinkedInOAuth", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddSingleton<IJobDiscoveryProvider, JSearchJobDiscoveryProvider>();
+builder.Services.AddSingleton<IJobDiscoveryProvider, GreenhouseJobDiscoveryProvider>();
+builder.Services.AddSingleton<IJobDiscoveryProvider, LeverJobDiscoveryProvider>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {

@@ -304,11 +304,20 @@ namespace mail_automation.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("City")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("CompanyLogo")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("CompanyName")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("ContactEmail")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Country")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTime>("CreatedDate")
@@ -317,8 +326,15 @@ namespace mail_automation.Migrations
                     b.Property<string>("Description")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("ExternalJobId")
+                        .HasMaxLength(1024)
+                        .HasColumnType("nvarchar(1024)");
+
                     b.Property<int?>("HiringPostId")
                         .HasColumnType("int");
+
+                    b.Property<bool?>("IsRemote")
+                        .HasColumnType("bit");
 
                     b.Property<string>("JobFingerprint")
                         .HasColumnType("nvarchar(450)");
@@ -335,6 +351,16 @@ namespace mail_automation.Migrations
 
                     b.Property<int>("MatchScore")
                         .HasColumnType("int");
+
+                    b.Property<DateTime?>("PublishedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Publisher")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SourceProvider")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<string>("SourceUrl")
                         .HasColumnType("nvarchar(max)");
@@ -360,6 +386,8 @@ namespace mail_automation.Migrations
                     b.HasIndex("UserId", "JobFingerprint")
                         .IsUnique()
                         .HasFilter("[JobFingerprint] IS NOT NULL");
+
+                    b.HasIndex("UserId", "SourceProvider");
 
                     b.HasIndex("UserId", "Status");
 
@@ -505,6 +533,13 @@ namespace mail_automation.Migrations
                     b.Property<bool>("AutoApplyEnabled")
                         .HasColumnType("bit");
 
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2)
+                        .HasColumnType("nvarchar(2)")
+                        .HasDefaultValue("in");
+
                     b.Property<DateTime>("CreatedDate")
                         .HasColumnType("datetime2");
 
@@ -549,6 +584,104 @@ namespace mail_automation.Migrations
                         .IsUnique();
 
                     b.ToTable("JobPreferences");
+                });
+
+            modelBuilder.Entity("mail_automation.Entities.JobAutomation.JobSourceConnection", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AccountLabel")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("AuthenticationMethod")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("EncryptedConfiguration")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("LastSyncDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ProviderKey")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("UpdatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "IsEnabled");
+
+                    b.HasIndex("UserId", "ProviderKey")
+                        .IsUnique();
+
+                    b.ToTable("JobSourceConnections");
+                });
+
+            modelBuilder.Entity("mail_automation.Entities.JobAutomation.ProviderSyncLog", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime?>("CompletedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("DuplicateRecordsSkipped")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("HiringPostsDiscovered")
+                        .HasColumnType("int");
+
+                    b.Property<int>("JobsDiscovered")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ProviderKey")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("StartedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "StartedDate");
+
+                    b.ToTable("ProviderSyncLogs");
                 });
 
             modelBuilder.Entity("mail_automation.Entities.MailTemplate", b =>

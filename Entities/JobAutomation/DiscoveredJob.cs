@@ -12,6 +12,14 @@ public class DiscoveredJob
     public string? Description { get; set; }
     public string? ContactEmail { get; set; }
     public string? SourceUrl { get; set; }
+    public string? SourceProvider { get; set; }
+    public string? ExternalJobId { get; set; }
+    public string? CompanyLogo { get; set; }
+    public string? City { get; set; }
+    public string? Country { get; set; }
+    public string? Publisher { get; set; }
+    public bool? IsRemote { get; set; }
+    public DateTime? PublishedDate { get; set; }
     public int MatchScore { get; set; } = 0;          // 0-100
     public string MatchReasons { get; set; } = "[]";  // JSON array of matched keywords/titles
     public string Status { get; set; } = "Pending";   // Pending | Approved | Rejected | Applied

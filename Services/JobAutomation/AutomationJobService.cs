@@ -23,6 +23,7 @@ public class AutomationJobService(
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CareerMailerDbContext>();
         var matchingService = scope.ServiceProvider.GetRequiredService<IJobMatchingService>();
+        var providerDiscovery = scope.ServiceProvider.GetRequiredService<IProviderJobDiscoveryService>();
 
         var ist = TimeZoneInfo.FindSystemTimeZoneById("India Standard Time");
         var todayIst = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, ist).Date;
@@ -63,6 +64,11 @@ public class AutomationJobService(
                     logger.LogInformation("User {UserId} has reached 5 executions today. Skipping.", userId);
                     continue;
                 }
+
+                var discoveryResult = await providerDiscovery.DiscoverConnectedAsync(userId);
+                if (!discoveryResult.Success)
+                    logger.LogWarning("Scheduled provider discovery for user {UserId} completed with errors: {Error}",
+                        userId, discoveryResult.ErrorMessage);
 
                 var (matched, newDiscoveries) = await matchingService.RunMatchingAsync(userId, null);
                 logger.LogInformation("User {UserId}: {Matched} matched, {New} new discoveries.", userId, matched, newDiscoveries);

@@ -9,6 +9,7 @@ public class JobPreference
     public string Keywords { get; set; } = "[]";
     public string ExcludeKeywords { get; set; } = "[]";
     public string JobTypes { get; set; } = "[]";
+    public string CountryCode { get; set; } = "in";
     public int MinExperienceYears { get; set; } = 0;
     public int MaxExperienceYears { get; set; } = 10;
     public bool AutoApplyEnabled { get; set; } = false;

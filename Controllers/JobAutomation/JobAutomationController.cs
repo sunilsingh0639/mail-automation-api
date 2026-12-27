@@ -29,6 +29,7 @@ public class JobAutomationController(
     MimeMessageFactory mimeFactory,
     IDataProtectionProvider dataProtectionProvider,
     IConfiguration config,
+    IProviderJobDiscoveryService providerDiscovery,
     ILogger<JobAutomationController> logger) : ControllerBase
 {
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
@@ -78,6 +79,145 @@ public class JobAutomationController(
         return Ok(new ApiResponse<AutomationDashboardDto>(true, "Dashboard loaded", dto));
     }
 
+    // ── Providers ─────────────────────────────────────────────────────────────
+    [HttpGet("providers")]
+    public async Task<IActionResult> GetProviders()
+    {
+        if (!FeatureEnabled) return FeatureDisabled();
+        var uid = current.UserId;
+        var connections = await db.JobSourceConnections
+            .Where(x => x.UserId == uid)
+            .ToDictionaryAsync(x => x.ProviderKey, StringComparer.OrdinalIgnoreCase);
+
+        var catalog = new[]
+        {
+            new ProviderCapabilityDto("JSearch", "JSearch", "Requires API credentials", "RapidAPI key", true, true, false, true, connections.TryGetValue("JSearch", out var js) && js.Status == "Connected", js?.AccountLabel, js?.ErrorMessage, js?.LastSyncDate),
+            new ProviderCapabilityDto("LinkedIn", "LinkedIn", "Official OIDC profile authorization", "LinkedIn OAuth 2.0 / OIDC", false, false, false, false,
+                connections.TryGetValue("LinkedIn", out var li) && li.Status == "Connected", li?.AccountLabel, li?.ErrorMessage, li?.LastSyncDate,
+                ProfileAuthorized: li != null && li.Status == "Connected" && li.EncryptedConfiguration != null,
+                JobDiscoveryEnabled: false,
+                ApplicationSubmissionAuthorized: false,
+                AccountConnected: li != null && li.Status == "Connected"),
+            new ProviderCapabilityDto("Naukri", "Naukri", "No supported public account/application integration confirmed", "Unavailable", false, false, false, false, false, null, "No authorized official integration is configured.", null),
+            new ProviderCapabilityDto("Indeed", "Indeed", "Official account/application APIs not configured", "Unavailable", false, false, false, false, false, null, "Official authorized integration is not configured.", null),
+            new ProviderCapabilityDto("Foundit", "Foundit", "Official account/application APIs not configured", "Unavailable", false, false, false, false, false, null, "Official authorized integration is not configured.", null),
+            new ProviderCapabilityDto("Greenhouse", "Greenhouse", "Public job-board discovery", "Public board identifier", true, true, false, true, connections.TryGetValue("Greenhouse", out var gh) && gh.Status == "Connected", gh?.AccountLabel, gh?.ErrorMessage, gh?.LastSyncDate),
+            new ProviderCapabilityDto("Lever", "Lever", "Public job-board discovery", "Public board identifier", true, true, false, true, connections.TryGetValue("Lever", out var lv) && lv.Status == "Connected", lv?.AccountLabel, lv?.ErrorMessage, lv?.LastSyncDate)
+        };
+        return Ok(new ApiResponse<ProviderCapabilityDto[]>(true, "Provider catalog loaded", catalog));
+    }
+
+    [HttpPost("providers/{providerKey}/connect")]
+    public async Task<IActionResult> ConnectProvider(string providerKey, [FromBody] ProviderConnectionRequest? req)
+    {
+        if (!FeatureEnabled) return FeatureDisabled();
+        var uid = current.UserId;
+        var key = providerKey.Trim();
+        var isJSearch = key.Equals("JSearch", StringComparison.OrdinalIgnoreCase);
+        if (!isJSearch && !key.Equals("Indeed", StringComparison.OrdinalIgnoreCase) &&
+            !key.Equals("Greenhouse", StringComparison.OrdinalIgnoreCase) &&
+            !key.Equals("Lever", StringComparison.OrdinalIgnoreCase) &&
+            !key.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase) &&
+            !key.Equals("Naukri", StringComparison.OrdinalIgnoreCase) &&
+            !key.Equals("Foundit", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new ApiResponse<object>(false, "Unsupported provider.", null));
+
+        if (key.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new ApiResponse<object>(false,
+                "Use the LinkedIn OAuth button to authorize the account.", null));
+        }
+        if (key.Equals("Naukri", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("Indeed", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("Foundit", StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(501, new ApiResponse<object>(false,
+                $"{key} does not have a configured authorized integration. Account linking or application submission was not enabled.",
+                null));
+        }
+
+        if (isJSearch)
+        {
+            var validation = await providerDiscovery.ValidateAndDiscoverAsync(
+                uid, "JSearch", HttpContext.RequestAborted);
+            if (!validation.Success)
+                return StatusCode(validation.HttpStatusCode ?? 502,
+                    new ApiResponse<ProviderDiscoveryResult>(false, validation.ErrorMessage ?? "JSearch validation failed.", validation));
+
+            var jsearchConnection = await db.JobSourceConnections.FirstAsync(
+                x => x.UserId == uid && x.ProviderKey == "JSearch");
+            jsearchConnection.AccountLabel = req?.AccountLabel?.Trim();
+            await db.SaveChangesAsync(HttpContext.RequestAborted);
+            return Ok(new ApiResponse<ProviderDiscoveryResult>(true, "JSearch connected and synchronized.", validation));
+        }
+
+        var isPublicBoard = key.Equals("Greenhouse", StringComparison.OrdinalIgnoreCase) ||
+                            key.Equals("Lever", StringComparison.OrdinalIgnoreCase);
+        if (isPublicBoard && string.IsNullOrWhiteSpace(req?.AccountLabel))
+            return BadRequest(new ApiResponse<object>(false,
+                $"Enter one or more {key} company board identifiers, separated by commas.", null));
+
+        var connection = await db.JobSourceConnections.FirstOrDefaultAsync(x =>
+            x.UserId == uid && x.ProviderKey == key);
+        if (connection == null)
+        {
+            connection = new JobSourceConnection { UserId = uid, ProviderKey = key };
+            db.JobSourceConnections.Add(connection);
+        }
+        connection.AccountLabel = req?.AccountLabel?.Trim();
+        if (isPublicBoard)
+        {
+            await db.SaveChangesAsync();
+            var validation = await providerDiscovery.ValidateAndDiscoverAsync(uid, key,
+                HttpContext.RequestAborted);
+            if (!validation.Success)
+                return StatusCode(validation.HttpStatusCode ?? 502,
+                    new ApiResponse<ProviderDiscoveryResult>(false,
+                        validation.ErrorMessage ?? $"{key} board validation failed.", validation));
+            return Ok(new ApiResponse<ProviderDiscoveryResult>(true,
+                $"{key} public boards connected and synchronized.", validation));
+        }
+        connection.Status = "Connected";
+        connection.AuthenticationMethod = "Manual account linking";
+        connection.ErrorMessage = null;
+        connection.UpdatedDate = DateTime.UtcNow;
+
+        await db.SaveChangesAsync();
+        return Ok(new ApiResponse<object>(true, "Provider connection saved.", null));
+    }
+
+    [HttpPost("providers/{providerKey}/disconnect")]
+    public async Task<IActionResult> DisconnectProvider(string providerKey)
+    {
+        var uid = current.UserId;
+        var connection = await db.JobSourceConnections.FirstOrDefaultAsync(x =>
+            x.UserId == uid && x.ProviderKey == providerKey);
+        if (connection == null)
+            return NotFound(new ApiResponse<object>(false, "Provider connection not found.", null));
+        connection.Status = "Disconnected";
+        connection.UpdatedDate = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return Ok(new ApiResponse<object>(true, "Provider disconnected.", null));
+    }
+
+    [HttpPost("discover")]
+    public async Task<IActionResult> DiscoverJobs()
+    {
+        if (!FeatureEnabled) return FeatureDisabled();
+        var uid = current.UserId;
+        var prefs = await db.JobPreferences.FirstOrDefaultAsync(x => x.UserId == uid);
+        if (prefs == null)
+            return BadRequest(new ApiResponse<object>(false, "Configure job preferences before discovery.", null));
+
+        var result = await providerDiscovery.DiscoverConnectedAsync(uid, HttpContext.RequestAborted);
+        var success = result.Success || result.JobsAdded > 0;
+        return Ok(new ApiResponse<ProviderDiscoveryResult>(success,
+            result.Success
+                ? $"Job discovery complete. {result.JobsAdded} jobs added."
+                : "Job discovery completed with provider errors.",
+            result));
+    }
+
     // ── Preferences ───────────────────────────────────────────────────────────
     [HttpGet("preferences")]
     public async Task<IActionResult> GetPreferences()
@@ -101,6 +241,12 @@ public class JobAutomationController(
         pref.Keywords = JsonSerializer.Serialize(req.Keywords);
         pref.ExcludeKeywords = JsonSerializer.Serialize(req.ExcludeKeywords);
         pref.JobTypes = JsonSerializer.Serialize(req.JobTypes);
+        if (string.IsNullOrWhiteSpace(req.CountryCode))
+            return BadRequest(new ApiResponse<object>(false, "Country is required.", null));
+        var countryCode = req.CountryCode.Trim().ToLowerInvariant();
+        if (!Regex.IsMatch(countryCode, "^[a-z]{2}$", RegexOptions.CultureInvariant))
+            return BadRequest(new ApiResponse<object>(false, "Country must be a two-letter ISO country code.", null));
+        pref.CountryCode = countryCode;
         pref.MinExperienceYears = req.MinExperienceYears;
         pref.MaxExperienceYears = req.MaxExperienceYears;
         pref.AutoApplyEnabled = req.AutoApplyEnabled;
@@ -311,6 +457,29 @@ public class JobAutomationController(
             new RunMatchingResult(matched, newDiscoveries)));
     }
 
+    [HttpPost("run-now")]
+    public async Task<IActionResult> RunNow()
+    {
+        if (!FeatureEnabled) return FeatureDisabled();
+        var uid = current.UserId;
+        var settings = await db.AutomationSettings.FirstOrDefaultAsync(x => x.UserId == uid);
+        if (settings is null)
+            return BadRequest(new ApiResponse<object>(false, "Automation settings are not configured.", null));
+
+        var (matched, newDiscoveries) = await matchingService.RunMatchingAsync(
+            uid, null, HttpContext.RequestAborted);
+        db.AutomationLogs.Add(new AutomationLog
+        {
+            UserId = uid,
+            Event = "RunNow",
+            Level = "Info",
+            Message = $"Manual automation run completed. {matched} matched, {newDiscoveries} new discoveries."
+        });
+        await db.SaveChangesAsync();
+        return Ok(new ApiResponse<RunMatchingResult>(true, "Automation run started.",
+            new RunMatchingResult(matched, newDiscoveries)));
+    }
+
     // ── Applications ──────────────────────────────────────────────────────────
     [HttpGet("applications")]
     public async Task<IActionResult> GetApplications([FromQuery] int page = 1, [FromQuery] int pageSize = 20, [FromQuery] string? status = null)
@@ -325,6 +494,82 @@ public class JobAutomationController(
             .Select(x => MapApplication(x)).ToListAsync();
         return Ok(new ApiResponse<PagedResult<JobApplicationDto>>(true, "Applications loaded",
             new PagedResult<JobApplicationDto>(items, total, page, pageSize)));
+    }
+
+    [HttpGet("applications/{discoveredJobId}/preview")]
+    public async Task<IActionResult> PreviewApplication(int discoveredJobId)
+    {
+        if (!FeatureEnabled) return FeatureDisabled();
+        var uid = current.UserId;
+        var job = await db.DiscoveredJobs.FirstOrDefaultAsync(x =>
+            x.Id == discoveredJobId && x.UserId == uid);
+        if (job == null)
+            return NotFound(new ApiResponse<object>(false, "Discovered job not found.", null));
+
+        var template = await db.MailTemplates.FirstOrDefaultAsync(x =>
+            x.UserId == uid && x.IsDefault && x.IsActive);
+        var resume = await db.Resumes.Where(x => x.UserId == uid && x.IsActive)
+            .OrderByDescending(x => x.UploadedAt)
+            .FirstOrDefaultAsync();
+
+        var subject = $"Application for {job.Title} - {job.CompanyName}";
+        var body = template?.EmailBodyPlainText ??
+            $"Dear Hiring Team,\n\nI am interested in the {job.Title} position at {job.CompanyName}. Please find my resume attached.\n\nRegards";
+
+        return Ok(new ApiResponse<object>(true, "Application preview prepared.", new
+        {
+            recipientEmail = job.ContactEmail,
+            sourceUrl = job.SourceUrl,
+            companyName = job.CompanyName,
+            jobTitle = job.Title,
+            subject,
+            body,
+            resumeId = resume?.Id,
+            templateId = template?.Id
+        }));
+    }
+
+    [HttpPost("applications/{discoveredJobId}/approve")]
+    public async Task<IActionResult> ApproveApplication(int discoveredJobId)
+    {
+        var uid = current.UserId;
+        var job = await db.DiscoveredJobs.FirstOrDefaultAsync(x =>
+            x.Id == discoveredJobId && x.UserId == uid);
+        if (job == null)
+            return NotFound(new ApiResponse<object>(false, "Discovered job not found.", null));
+        job.Status = "Approved";
+        job.UpdatedDate = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return Ok(new ApiResponse<DiscoveredJobDto>(true, "Application approved.", MapDiscoveredJob(job)));
+    }
+
+    [HttpPost("applications/{discoveredJobId}/reject")]
+    public async Task<IActionResult> RejectApplication(int discoveredJobId)
+    {
+        var uid = current.UserId;
+        var job = await db.DiscoveredJobs.FirstOrDefaultAsync(x =>
+            x.Id == discoveredJobId && x.UserId == uid);
+        if (job == null)
+            return NotFound(new ApiResponse<object>(false, "Discovered job not found.", null));
+        job.Status = "Rejected";
+        job.UpdatedDate = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return Ok(new ApiResponse<DiscoveredJobDto>(true, "Application rejected.", MapDiscoveredJob(job)));
+    }
+
+    [HttpPost("applications/{applicationId}/cancel")]
+    public async Task<IActionResult> CancelApplication(int applicationId)
+    {
+        var uid = current.UserId;
+        var application = await db.JobApplications.FirstOrDefaultAsync(x =>
+            x.Id == applicationId && x.UserId == uid);
+        if (application == null)
+            return NotFound(new ApiResponse<object>(false, "Application not found.", null));
+        if (application.Status == "Sent")
+            return BadRequest(new ApiResponse<object>(false, "A sent application cannot be cancelled.", null));
+        application.Status = "Cancelled";
+        await db.SaveChangesAsync();
+        return Ok(new ApiResponse<JobApplicationDto>(true, "Application cancelled.", MapApplication(application)));
     }
 
     [HttpPost("applications/send")]
@@ -489,7 +734,9 @@ public class JobAutomationController(
     {
         List<string> reasons = [];
         try { reasons = JsonSerializer.Deserialize<List<string>>(x.MatchReasons) ?? []; } catch { }
-        return new(x.Id, x.HiringPostId, x.Title, x.CompanyName, x.Location, x.JobType, x.Description, x.ContactEmail, x.SourceUrl, x.MatchScore, reasons, x.Status, x.CreatedDate);
+        return new(x.Id, x.HiringPostId, x.Title, x.CompanyName, x.Location, x.JobType, x.Description,
+            x.ContactEmail, x.SourceUrl, x.SourceProvider, x.ExternalJobId, x.CompanyLogo, x.City,
+            x.Country, x.Publisher, x.IsRemote, x.PublishedDate, x.MatchScore, reasons, x.Status, x.CreatedDate);
     }
 
     private static JobApplicationDto MapApplication(JobApplication x) =>
@@ -499,7 +746,7 @@ public class JobAutomationController(
         p.Id,
         Deserialize(p.JobTitles), Deserialize(p.Locations), Deserialize(p.Keywords),
         Deserialize(p.ExcludeKeywords), Deserialize(p.JobTypes),
-        p.MinExperienceYears, p.MaxExperienceYears, p.AutoApplyEnabled, p.DailyApplicationLimit);
+        p.MinExperienceYears, p.MaxExperienceYears, p.CountryCode, p.AutoApplyEnabled, p.DailyApplicationLimit);
 
     private static AutomationSettingsDto ToSettingsDto(AutomationSettings s) =>
         new(s.IsEnabled, s.SetupCompleted, s.ScheduleCron, s.MaxDailyApplications, s.RequireApprovalBeforeSend, s.NotificationEmail);
