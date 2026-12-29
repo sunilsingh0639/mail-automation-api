@@ -384,7 +384,6 @@ namespace mail_automation.Migrations
                     b.HasIndex("UserId", "HiringPostId");
 
                     b.HasIndex("UserId", "JobFingerprint")
-                        .IsUnique()
                         .HasFilter("[JobFingerprint] IS NOT NULL");
 
                     b.HasIndex("UserId", "SourceProvider");
@@ -566,11 +565,13 @@ namespace mail_automation.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<int>("MaxExperienceYears")
-                        .HasColumnType("int");
+                    b.Property<decimal>("MaxExperienceYears")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("decimal(5,2)");
 
-                    b.Property<int>("MinExperienceYears")
-                        .HasColumnType("int");
+                    b.Property<decimal>("MinExperienceYears")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("decimal(5,2)");
 
                     b.Property<DateTime>("UpdatedDate")
                         .HasColumnType("datetime2");

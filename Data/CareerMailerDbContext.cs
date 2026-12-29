@@ -48,6 +48,8 @@ public class CareerMailerDbContext : DbContext
         // Job Automation indexes
         b.Entity<JobPreference>().HasIndex(x => x.UserId).IsUnique();
         b.Entity<JobPreference>().Property(x => x.CountryCode).HasMaxLength(2).HasDefaultValue("in");
+        b.Entity<JobPreference>().Property(x => x.MinExperienceYears).HasPrecision(5, 2);
+        b.Entity<JobPreference>().Property(x => x.MaxExperienceYears).HasPrecision(5, 2);
         b.Entity<HiringPost>().HasIndex(x => new { x.UserId, x.CreatedDate });
         b.Entity<DiscoveredJob>().HasIndex(x => new { x.UserId, x.Status });
         b.Entity<DiscoveredJob>().HasIndex(x => new { x.UserId, x.HiringPostId });
@@ -66,7 +68,6 @@ public class CareerMailerDbContext : DbContext
             .HasFilter("[Status] != 'Cancelled'");
         // Fingerprint index for cross-source dedup
         b.Entity<DiscoveredJob>().HasIndex(x => new { x.UserId, x.JobFingerprint })
-            .IsUnique()
             .HasFilter("[JobFingerprint] IS NOT NULL");
     }
 }

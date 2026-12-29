@@ -12,6 +12,7 @@ public interface IJobMatchingService
     Task<(int matched, int newDiscoveries)> RunMatchingAsync(int userId, int? hiringPostId, CancellationToken ct = default);
     Task<(int score, List<string> reasons)> ScoreProviderJobAsync(
         int userId, DiscoveredProviderJob job, CancellationToken ct = default);
+    Task RescoreUserJobsAsync(int userId, CancellationToken ct = default);
 }
 
 public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingService> logger) : IJobMatchingService
@@ -101,6 +102,25 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
             job.JobType, job.IsRemote, hasContactEmail: false, prefs, applyPreferenceFilters: true);
     }
 
+    public async Task RescoreUserJobsAsync(int userId, CancellationToken ct = default)
+    {
+        var prefs = await db.JobPreferences.FirstOrDefaultAsync(x => x.UserId == userId, ct);
+        if (prefs == null) return;
+        var jobs = await db.DiscoveredJobs.Where(x => x.UserId == userId).ToListAsync(ct);
+        foreach (var job in jobs)
+        {
+            var (score, reasons) = ScoreCandidate(
+                job.Title, job.Description, job.CompanyName, job.Location,
+                job.JobType, job.IsRemote,
+                !string.IsNullOrWhiteSpace(job.ContactEmail), prefs,
+                applyPreferenceFilters: true);
+            job.MatchScore = score;
+            job.MatchReasons = JsonSerializer.Serialize(reasons);
+            job.UpdatedDate = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
     private static (int score, List<string> reasons) ScorePost(HiringPost post, JobPreference prefs) =>
         ScoreCandidate(post.Title, post.Description, post.CompanyName,
             post.Location, post.JobType, null, !string.IsNullOrWhiteSpace(post.ContactEmail), prefs,
@@ -149,17 +169,19 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
             }
         }
 
-        if (locations.Count > 0 && !string.IsNullOrWhiteSpace(location))
+        if (locations.Count > 0)
         {
-            foreach (var loc in locations)
+            var locationMatched = !string.IsNullOrWhiteSpace(location) &&
+                locations.Any(loc => location.Contains(loc, StringComparison.OrdinalIgnoreCase));
+            if (!locationMatched)
             {
-                if (location.Contains(loc, StringComparison.OrdinalIgnoreCase))
-                {
-                    score += 20;
-                    reasons.Add($"Location: {loc}");
-                    break;
-                }
+                reasons.Add("Location does not match your preferred locations.");
+                return (0, reasons);
             }
+            var matchedLocation = locations.First(loc =>
+                location!.Contains(loc, StringComparison.OrdinalIgnoreCase));
+            score += 20;
+            reasons.Add($"Location: {matchedLocation}");
         }
         else if (locations.Count == 0)
         {
@@ -220,17 +242,21 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
         };
     }
 
-    private static (int Min, int Max)? ExtractExperienceRange(string text)
+    private static (decimal Min, decimal Max)? ExtractExperienceRange(string text)
     {
         var match = System.Text.RegularExpressions.Regex.Match(
             text,
-            @"(?<min>\d{1,2})\s*(?:\+|to|-)?\s*(?<max>\d{1,2})?\s*(?:years?|yrs?)",
+            @"(?<min>\d{1,2}(?:\.\d+)?)\s*(?:\+|to|-)?\s*(?<max>\d{1,2}(?:\.\d+)?)?\s*(?:years?|yrs?)",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase |
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        if (!match.Success || !int.TryParse(match.Groups["min"].Value, out var min))
+        if (!match.Success || !decimal.TryParse(match.Groups["min"].Value,
+                System.Globalization.NumberStyles.Number,
+                System.Globalization.CultureInfo.InvariantCulture, out var min))
             return null;
         var max = match.Groups["max"].Success &&
-                  int.TryParse(match.Groups["max"].Value, out var parsedMax)
+                  decimal.TryParse(match.Groups["max"].Value,
+                      System.Globalization.NumberStyles.Number,
+                      System.Globalization.CultureInfo.InvariantCulture, out var parsedMax)
             ? parsedMax
             : min;
         return (min, Math.Max(min, max));
@@ -244,7 +270,14 @@ public class JobMatchingService(CareerMailerDbContext db, ILogger<JobMatchingSer
 
     private static List<string> Deserialize(string json)
     {
-        try { return JsonSerializer.Deserialize<List<string>>(json, _json) ?? []; }
+        try
+        {
+            return (JsonSerializer.Deserialize<List<string>>(json, _json) ?? [])
+                .SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
         catch { return []; }
     }
 }

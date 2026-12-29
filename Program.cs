@@ -39,7 +39,7 @@ builder.Services.AddSingleton<MimeMessageFactory>();
 builder.Services.AddScoped<IJobMatchingService, JobMatchingService>();
 builder.Services.AddScoped<IProviderJobDiscoveryService, ProviderJobDiscoveryService>();
 builder.Services.AddSingleton<AutomationJobService>();
-builder.Services.AddHttpClient("JSearch", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient("JSearch", client => client.Timeout = TimeSpan.FromSeconds(60));
 builder.Services.AddHttpClient("Greenhouse", client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddHttpClient("Lever", client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddHttpClient("LinkedInOAuth", client => client.Timeout = TimeSpan.FromSeconds(30));

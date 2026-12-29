@@ -10,8 +10,8 @@ public class JobPreference
     public string ExcludeKeywords { get; set; } = "[]";
     public string JobTypes { get; set; } = "[]";
     public string CountryCode { get; set; } = "in";
-    public int MinExperienceYears { get; set; } = 0;
-    public int MaxExperienceYears { get; set; } = 10;
+    public decimal MinExperienceYears { get; set; } = 0;
+    public decimal MaxExperienceYears { get; set; } = 10;
     public bool AutoApplyEnabled { get; set; } = false;
     public int DailyApplicationLimit { get; set; } = 10;
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;

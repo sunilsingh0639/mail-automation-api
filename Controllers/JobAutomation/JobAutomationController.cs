@@ -60,8 +60,8 @@ public class JobAutomationController(
             IsEnabled: settings?.IsEnabled ?? false,
             SetupCompleted: settings?.SetupCompleted ?? false,
             TotalHiringPosts: await db.HiringPosts.CountAsync(x => x.UserId == uid && x.IsActive),
-            TotalDiscoveredJobs: await db.DiscoveredJobs.CountAsync(x => x.UserId == uid),
-            PendingApprovals: await db.DiscoveredJobs.CountAsync(x => x.UserId == uid && x.Status == "Pending"),
+            TotalDiscoveredJobs: await db.DiscoveredJobs.CountAsync(x => x.UserId == uid && x.MatchScore >= 20),
+            PendingApprovals: await db.DiscoveredJobs.CountAsync(x => x.UserId == uid && x.MatchScore >= 20 && x.Status == "Pending"),
             TotalApplications: await db.JobApplications.CountAsync(x => x.UserId == uid),
             SentApplications: await db.JobApplications.CountAsync(x => x.UserId == uid && x.Status == "Sent"),
             FailedApplications: await db.JobApplications.CountAsync(x => x.UserId == uid && x.Status == "Failed"),
@@ -71,7 +71,7 @@ public class JobAutomationController(
                 .OrderByDescending(x => x.CreatedDate).Take(5)
                 .Select(x => MapHiringPost(x)).ToListAsync(),
             RecentDiscoveredJobs: await db.DiscoveredJobs
-                .Where(x => x.UserId == uid)
+                .Where(x => x.UserId == uid && x.MatchScore >= 20)
                 .OrderByDescending(x => x.CreatedDate).Take(5)
                 .Select(x => MapDiscoveredJob(x)).ToListAsync(),
             RecentApplications: await db.JobApplications
@@ -336,10 +336,13 @@ public class JobAutomationController(
 
         var result = await providerDiscovery.DiscoverConnectedAsync(uid, HttpContext.RequestAborted);
         var success = result.Success || result.JobsAdded > 0;
-        return Ok(new ApiResponse<ProviderDiscoveryResult>(success,
-            result.Success
+        var message = result.JobsAdded == 0 && result.DuplicatesSkipped > 0
+            ? $"Discovery complete. {result.DuplicatesSkipped} duplicates skipped for the current user."
+            : result.Success
                 ? $"Job discovery complete. {result.JobsAdded} jobs added."
-                : "Job discovery completed with provider errors.",
+                : "Job discovery completed with provider errors.";
+        return Ok(new ApiResponse<ProviderDiscoveryResult>(success,
+            message,
             result));
     }
 
@@ -361,11 +364,11 @@ public class JobAutomationController(
         var pref = await db.JobPreferences.FirstOrDefaultAsync(x => x.UserId == uid);
         if (pref == null) { pref = new JobPreference { UserId = uid }; db.JobPreferences.Add(pref); }
 
-        pref.JobTitles = JsonSerializer.Serialize(req.JobTitles);
-        pref.Locations = JsonSerializer.Serialize(req.Locations);
-        pref.Keywords = JsonSerializer.Serialize(req.Keywords);
-        pref.ExcludeKeywords = JsonSerializer.Serialize(req.ExcludeKeywords);
-        pref.JobTypes = JsonSerializer.Serialize(req.JobTypes);
+        pref.JobTitles = JsonSerializer.Serialize(NormalizePreferenceValues(req.JobTitles));
+        pref.Locations = JsonSerializer.Serialize(NormalizePreferenceValues(req.Locations));
+        pref.Keywords = JsonSerializer.Serialize(NormalizePreferenceValues(req.Keywords));
+        pref.ExcludeKeywords = JsonSerializer.Serialize(NormalizePreferenceValues(req.ExcludeKeywords));
+        pref.JobTypes = JsonSerializer.Serialize(NormalizePreferenceValues(req.JobTypes));
         if (string.IsNullOrWhiteSpace(req.CountryCode))
             return BadRequest(new ApiResponse<object>(false, "Country is required.", null));
         var countryCode = req.CountryCode.Trim().ToLowerInvariant();
@@ -378,6 +381,7 @@ public class JobAutomationController(
         pref.DailyApplicationLimit = Math.Clamp(req.DailyApplicationLimit, 1, 50);
         pref.UpdatedDate = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        await matchingService.RescoreUserJobsAsync(uid, HttpContext.RequestAborted);
         return Ok(new ApiResponse<JobPreferenceDto>(true, "Preferences saved", ToPreferenceDto(pref)));
     }
 
@@ -536,7 +540,7 @@ public class JobAutomationController(
     {
         if (!FeatureEnabled) return FeatureDisabled();
         var uid = current.UserId;
-        var q = db.DiscoveredJobs.Where(x => x.UserId == uid);
+        var q = db.DiscoveredJobs.Where(x => x.UserId == uid && x.MatchScore >= 20);
         if (!string.IsNullOrWhiteSpace(status)) q = q.Where(x => x.Status == status);
         var total = await q.CountAsync();
         var items = await q.OrderByDescending(x => x.MatchScore).ThenByDescending(x => x.CreatedDate)
@@ -878,8 +882,23 @@ public class JobAutomationController(
 
     private static List<string> Deserialize(string json)
     {
-        try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; } catch { return []; }
+        try
+        {
+            return (JsonSerializer.Deserialize<List<string>>(json) ?? [])
+                .SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch { return []; }
     }
+
+    private static List<string> NormalizePreferenceValues(IEnumerable<string> values) =>
+        values
+            .SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     // Compute SHA256 fingerprint for dedup: CompanyName + Title + Location (normalized)
     public static string ComputeFingerprint(string company, string title, string? location)

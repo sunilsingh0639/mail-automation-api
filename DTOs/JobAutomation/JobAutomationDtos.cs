@@ -8,8 +8,8 @@ public record JobPreferenceDto(
     List<string> Keywords,
     List<string> ExcludeKeywords,
     List<string> JobTypes,
-    int MinExperienceYears,
-    int MaxExperienceYears,
+    decimal MinExperienceYears,
+    decimal MaxExperienceYears,
     string CountryCode,
     bool AutoApplyEnabled,
     int DailyApplicationLimit);
@@ -20,8 +20,8 @@ public record SaveJobPreferenceRequest(
     List<string> Keywords,
     List<string> ExcludeKeywords,
     List<string> JobTypes,
-    int MinExperienceYears,
-    int MaxExperienceYears,
+    decimal MinExperienceYears,
+    decimal MaxExperienceYears,
     bool AutoApplyEnabled,
     int DailyApplicationLimit,
     string CountryCode = "in");
