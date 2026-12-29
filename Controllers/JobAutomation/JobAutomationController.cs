@@ -20,6 +20,7 @@ namespace mail_automation.Controllers.JobAutomation;
 
 [ApiController]
 [Authorize(Roles = "User")]
+[ServiceFilter(typeof(SmartJobAutomationAccessFilter))]
 [Route("api/job-automation")]
 public class JobAutomationController(
     CareerMailerDbContext db,
@@ -29,10 +30,12 @@ public class JobAutomationController(
     MimeMessageFactory mimeFactory,
     IDataProtectionProvider dataProtectionProvider,
     IConfiguration config,
+    IHttpClientFactory httpClientFactory,
     IProviderJobDiscoveryService providerDiscovery,
     ILogger<JobAutomationController> logger) : ControllerBase
 {
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
+    private const string JSearchProtectorPurpose = "CareerMailer.JobProviders.JSearch.v1";
 
     private bool FeatureEnabled => config.GetValue<bool>("JobAutomation:Enabled", true);
 
@@ -107,6 +110,133 @@ public class JobAutomationController(
         return Ok(new ApiResponse<ProviderCapabilityDto[]>(true, "Provider catalog loaded", catalog));
     }
 
+    [HttpGet("providers/JSearch/configuration")]
+    public async Task<IActionResult> GetJSearchConfiguration()
+    {
+        var uid = current.UserId;
+        var connection = await db.JobSourceConnections.FirstOrDefaultAsync(x =>
+            x.UserId == uid && x.ProviderKey == "JSearch");
+        if (connection?.EncryptedConfiguration == null)
+            return Ok(new ApiResponse<object>(true, "JSearch configuration not found.",
+                new { configured = false, host = "jsearch.p.rapidapi.com", apiKeyMasked = "", connected = false }));
+
+        try
+        {
+            var json = dataProtectionProvider.CreateProtector(JSearchProtectorPurpose).Unprotect(connection.EncryptedConfiguration);
+            var stored = JsonSerializer.Deserialize<JSearchStoredConfiguration>(json, _json);
+            var key = stored?.ApiKey ?? "";
+            return Ok(new ApiResponse<object>(true, "JSearch configuration loaded",
+                new
+                {
+                    configured = true,
+                    host = stored?.Host ?? "jsearch.p.rapidapi.com",
+                    apiKeyMasked = key.Length <= 4 ? "****" : $"{new string('*', Math.Max(4, key.Length - 4))}{key[^4..]}",
+                    connected = connection.Status == "Connected",
+                    lastVerifiedAt = connection.LastSyncDate
+                }));
+        }
+        catch (CryptographicException)
+        {
+            return Ok(new ApiResponse<object>(false, "JSearch configuration could not be decrypted.",
+                new { configured = false, host = "jsearch.p.rapidapi.com", apiKeyMasked = "", connected = false }));
+        }
+    }
+
+    [HttpPost("providers/JSearch/test")]
+    public async Task<IActionResult> TestJSearchConfiguration([FromBody] JSearchProviderConfigurationRequest request)
+    {
+        var result = await VerifyJSearchAsync(request.RapidApiKey, request.RapidApiHost, HttpContext.RequestAborted);
+        return result.Success
+            ? Ok(new ApiResponse<object>(true, "JSearch connection verified.", result))
+            : StatusCode(result.HttpStatusCode ?? 400, new ApiResponse<object>(false, result.ErrorMessage ?? "JSearch verification failed.", result));
+    }
+
+    [HttpPost("providers/JSearch/configuration")]
+    public async Task<IActionResult> SaveJSearchConfiguration([FromBody] JSearchProviderConfigurationRequest request)
+    {
+        var uid = current.UserId;
+        var connection = await db.JobSourceConnections.FirstOrDefaultAsync(x =>
+            x.UserId == uid && x.ProviderKey == "JSearch");
+        var apiKey = request.RapidApiKey?.Trim();
+        if (string.IsNullOrWhiteSpace(apiKey) && connection?.EncryptedConfiguration != null)
+        {
+            try
+            {
+                var json = dataProtectionProvider.CreateProtector(JSearchProtectorPurpose)
+                    .Unprotect(connection.EncryptedConfiguration);
+                apiKey = JsonSerializer.Deserialize<JSearchStoredConfiguration>(json, _json)?.ApiKey;
+            }
+            catch (CryptographicException) { apiKey = null; }
+        }
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return BadRequest(new ApiResponse<object>(false, "RapidAPI key is required.", null));
+
+        var verification = await VerifyJSearchAsync(apiKey, request.RapidApiHost, HttpContext.RequestAborted);
+        if (!verification.Success)
+            return StatusCode(verification.HttpStatusCode ?? 400,
+                new ApiResponse<object>(false, verification.ErrorMessage ?? "JSearch verification failed.", verification));
+
+        var host = NormalizeJSearchHost(request.RapidApiHost);
+        var encrypted = dataProtectionProvider.CreateProtector(JSearchProtectorPurpose)
+            .Protect(JsonSerializer.Serialize(new JSearchStoredConfiguration(apiKey, host)));
+        if (connection == null)
+        {
+            connection = new JobSourceConnection { UserId = uid, ProviderKey = "JSearch" };
+            db.JobSourceConnections.Add(connection);
+        }
+        connection.EncryptedConfiguration = encrypted;
+        connection.Status = "Connected";
+        connection.AuthenticationMethod = "RapidAPI key";
+        connection.AccountLabel = host;
+        connection.ErrorMessage = null;
+        connection.LastSyncDate = DateTime.UtcNow;
+        connection.UpdatedDate = DateTime.UtcNow;
+        await db.SaveChangesAsync(HttpContext.RequestAborted);
+        return Ok(new ApiResponse<object>(true, "JSearch configuration saved.", verification));
+    }
+
+    private async Task<(bool Success, string? ErrorMessage, int? HttpStatusCode)> VerifyJSearchAsync(
+        string? apiKey, string? host, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return (false, "RapidAPI key is required.", 400);
+        host = NormalizeJSearchHost(host);
+        if (!host.Equals("jsearch.p.rapidapi.com", StringComparison.OrdinalIgnoreCase))
+            return (false, "RapidAPI host must be jsearch.p.rapidapi.com.", 400);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            $"https://{host}/search-v2?query={Uri.EscapeDataString("software engineer")}&num_pages=1&country=us&date_posted=all");
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Add("X-RapidAPI-Key", apiKey.Trim());
+        request.Headers.Add("X-RapidAPI-Host", host);
+        try
+        {
+            var client = httpClientFactory.CreateClient("JSearch");
+            using var response = await client.SendAsync(request, ct);
+            if (response.IsSuccessStatusCode) return (true, null, null);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized => (false, "JSearch rejected the API key.", 401),
+                HttpStatusCode.Forbidden => (false, "JSearch access is forbidden; verify the RapidAPI subscription.", 403),
+                HttpStatusCode.TooManyRequests => (false, "JSearch rate or quota limit was reached.", 429),
+                _ => (false, $"JSearch verification failed (HTTP {(int)response.StatusCode}).", (int)response.StatusCode)
+            };
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "JSearch verification timed out.", 504);
+        }
+        catch (HttpRequestException)
+        {
+            return (false, "JSearch could not be reached.", 502);
+        }
+    }
+
+    private static string NormalizeJSearchHost(string? host) =>
+        string.IsNullOrWhiteSpace(host) ? "jsearch.p.rapidapi.com" : host.Trim().TrimEnd('/');
+
+    private sealed record JSearchStoredConfiguration(string ApiKey, string Host);
+
     [HttpPost("providers/{providerKey}/connect")]
     public async Task<IActionResult> ConnectProvider(string providerKey, [FromBody] ProviderConnectionRequest? req)
     {
@@ -138,17 +268,12 @@ public class JobAutomationController(
 
         if (isJSearch)
         {
-            var validation = await providerDiscovery.ValidateAndDiscoverAsync(
-                uid, "JSearch", HttpContext.RequestAborted);
-            if (!validation.Success)
-                return StatusCode(validation.HttpStatusCode ?? 502,
-                    new ApiResponse<ProviderDiscoveryResult>(false, validation.ErrorMessage ?? "JSearch validation failed.", validation));
-
-            var jsearchConnection = await db.JobSourceConnections.FirstAsync(
-                x => x.UserId == uid && x.ProviderKey == "JSearch");
-            jsearchConnection.AccountLabel = req?.AccountLabel?.Trim();
-            await db.SaveChangesAsync(HttpContext.RequestAborted);
-            return Ok(new ApiResponse<ProviderDiscoveryResult>(true, "JSearch connected and synchronized.", validation));
+            var jsearchConnection = await db.JobSourceConnections.FirstOrDefaultAsync(x =>
+                x.UserId == uid && x.ProviderKey == "JSearch");
+            if (jsearchConnection == null || jsearchConnection.Status != "Connected" || jsearchConnection.EncryptedConfiguration == null)
+                return BadRequest(new ApiResponse<object>(false,
+                    "Configure and save JSearch credentials before connecting.", null));
+            return Ok(new ApiResponse<object>(true, "JSearch is connected.", null));
         }
 
         var isPublicBoard = key.Equals("Greenhouse", StringComparison.OrdinalIgnoreCase) ||

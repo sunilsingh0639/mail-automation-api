@@ -24,7 +24,9 @@ public record JobSearchCriteria(
     int MinExperienceYears,
     int MaxExperienceYears,
     string CountryCode,
-    IReadOnlyList<string>? BoardIdentifiers = null);
+    IReadOnlyList<string>? BoardIdentifiers = null,
+    string? ProviderApiKey = null,
+    string? ProviderHost = null);
 
 public interface IJobDiscoveryProvider
 {

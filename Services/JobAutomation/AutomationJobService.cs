@@ -7,6 +7,7 @@ namespace mail_automation.Services.JobAutomation;
 
 public class AutomationJobService(
     IServiceScopeFactory scopeFactory,
+    IConfiguration configuration,
     ILogger<AutomationJobService> logger)
 {
     // Tracks in-progress user IDs to prevent overlapping executions within the same process
@@ -20,6 +21,9 @@ public class AutomationJobService(
     [DisableConcurrentExecution(timeoutInSeconds: 4 * 60 * 60)]
     public async Task RunScheduledMatchingAsync()
     {
+        if (!configuration.GetValue("JobAutomation:Enabled", true))
+            return;
+
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CareerMailerDbContext>();
         var matchingService = scope.ServiceProvider.GetRequiredService<IJobMatchingService>();
@@ -31,7 +35,7 @@ public class AutomationJobService(
         // Load users with automation enabled, active, not deleted
         var eligibleSettings = await db.AutomationSettings
             .Where(x => x.IsEnabled && x.SetupCompleted)
-            .Join(db.Users.Where(u => u.IsActive && !u.IsDeleted && u.Role == "User"),
+            .Join(db.Users.Where(u => u.IsActive && !u.IsDeleted && u.Role == "User" && u.SmartJobAutomationEnabled),
                 s => s.UserId, u => u.Id, (s, u) => s)
             .ToListAsync();
 

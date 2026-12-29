@@ -167,6 +167,7 @@ public record ProviderCapabilityDto(
     bool ApplicationSubmissionAuthorized = false,
     bool AccountConnected = false);
 public record ProviderConnectionRequest(string? AccountLabel);
+public record JSearchProviderConfigurationRequest(string? RapidApiKey, string? RapidApiHost);
 //public record FetchUrlRequest(string Url);
 
 // ── Admin ─────────────────────────────────────────────────────────────────────

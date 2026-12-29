@@ -24,12 +24,14 @@ public record CreateUserRequest(
     string Password,
     string ConfirmPassword,
     string? MobileNumber,
-    bool IsActive = true);
+    bool IsActive = true,
+    bool SmartJobAutomationEnabled = false);
 
 public record UpdateUserRequest(
     string FullName,
     string? MobileNumber,
-    bool IsActive);
+    bool IsActive,
+    bool SmartJobAutomationEnabled = false);
 
 public record ResetUserPasswordRequest(
     string NewPassword,
@@ -41,6 +43,7 @@ public record AdminUserListItem(
     string Email,
     string? MobileNumber,
     bool IsActive,
+    bool SmartJobAutomationEnabled,
     string SmtpStatus,
     bool HasResume,
     int TotalEmails,
@@ -55,6 +58,7 @@ public record AdminUserDetail(
     string Email,
     string? MobileNumber,
     bool IsActive,
+    bool SmartJobAutomationEnabled,
     bool MustChangePassword,
     string SmtpStatus,
     bool HasResume,

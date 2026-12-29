@@ -54,7 +54,8 @@ public class AuthController(
                 email = user.Email,
                 name = user.FullName,
                 role = user.Role,
-                mustChangePassword = user.MustChangePassword
+                mustChangePassword = user.MustChangePassword,
+                smartJobAutomationEnabled = user.SmartJobAutomationEnabled
             },
             senderEmail
         }));
@@ -97,7 +98,7 @@ public class AuthController(
             logger.LogInformation("User {Email} ({Role}) signed in.", dbUser.Email, dbUser.Role);
             return Ok(new ApiResponse<object>(true, "Signed in.", new
             {
-                user = new { email = dbUser.Email, name = dbUser.FullName, role = dbUser.Role, mustChangePassword = dbUser.MustChangePassword },
+                user = new { email = dbUser.Email, name = dbUser.FullName, role = dbUser.Role, mustChangePassword = dbUser.MustChangePassword, smartJobAutomationEnabled = dbUser.SmartJobAutomationEnabled },
                 senderEmail
             }));
         }

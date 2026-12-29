@@ -23,9 +23,14 @@ public class JSearchJobDiscoveryProvider(
         JobSearchCriteria criteria,
         CancellationToken ct = default)
     {
-        var apiKey = config["JobProviders:JSearch:ApiKey"];
+        var apiKey = criteria.ProviderApiKey ?? config["JobProviders:JSearch:ApiKey"];
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("JSearch API key is not configured.");
+        var host = string.IsNullOrWhiteSpace(criteria.ProviderHost)
+            ? "jsearch.p.rapidapi.com"
+            : criteria.ProviderHost.Trim();
+        if (!host.Equals("jsearch.p.rapidapi.com", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The RapidAPI host must be jsearch.p.rapidapi.com.");
 
         var terms = criteria.JobTitles
             .Concat(criteria.Keywords)
@@ -50,13 +55,13 @@ public class JSearchJobDiscoveryProvider(
             throw new InvalidOperationException("The preferred country must be a two-letter ISO country code.");
 
         var client = httpClientFactory.CreateClient("JSearch");
-        var requestUri = "https://jsearch.p.rapidapi.com/search-v2" +
+        var requestUri = $"https://{host}/search-v2" +
             $"?query={Uri.EscapeDataString(query)}" +
             $"&num_pages=1&country={Uri.EscapeDataString(countryCode)}&date_posted=all";
         using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
         request.Headers.Accept.ParseAdd("application/json");
         request.Headers.Add("X-RapidAPI-Key", apiKey);
-        request.Headers.Add("X-RapidAPI-Host", "jsearch.p.rapidapi.com");
+        request.Headers.Add("X-RapidAPI-Host", host);
 
         using var response = await client.SendAsync(request, ct);
         var responseBody = await response.Content.ReadAsStringAsync(ct);

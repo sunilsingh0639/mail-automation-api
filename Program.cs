@@ -27,6 +27,7 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddScoped<IActivityLogService, ActivityLogService>();
+builder.Services.AddScoped<SmartJobAutomationAccessFilter>();
 builder.Services.AddDataProtection();
 builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("Smtp"));
 builder.Services.Configure<ApplicationAuthSettings>(builder.Configuration.GetSection("ApplicationAuth"));

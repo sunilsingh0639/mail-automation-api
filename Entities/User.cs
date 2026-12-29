@@ -15,6 +15,7 @@ public class User
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedDate { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }
+    public bool SmartJobAutomationEnabled { get; set; } = false;
 
     // Legacy compat - maps to FullName
     public string DisplayName

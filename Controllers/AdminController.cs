@@ -150,7 +150,7 @@ public class AdminController(
             var stats = emailStats.FirstOrDefault(e => e.UserId == u.Id);
             return (object?)new AdminUserListItem(
                 u.Id, u.FullName, u.Email, u.MobileNumber, u.IsActive,
-                smtpSt, resumes.Contains(u.Id),
+                u.SmartJobAutomationEnabled, smtpSt, resumes.Contains(u.Id),
                 stats?.Total ?? 0, stats?.Sent ?? 0, stats?.Failed ?? 0,
                 u.CreatedDate, u.LastLoginAt);
         }).Where(x => x != null).ToList();
@@ -183,6 +183,7 @@ public class AdminController(
             Role = "User",
             IsActive = request.IsActive,
             MustChangePassword = true,
+            SmartJobAutomationEnabled = request.SmartJobAutomationEnabled,
             CreatedBy = current.UserId,
             CreatedDate = DateTime.UtcNow,
             UpdatedDate = DateTime.UtcNow
@@ -217,7 +218,7 @@ public class AdminController(
 
         return Ok(new ApiResponse<object>(true, "User loaded.", new AdminUserDetail(
             user.Id, user.FullName, user.Email, user.MobileNumber, user.IsActive,
-            user.MustChangePassword, smtpSt, hasResume, total, sent, failed, pending,
+            user.SmartJobAutomationEnabled, user.MustChangePassword, smtpSt, hasResume, total, sent, failed, pending,
             user.CreatedDate, user.LastLoginAt, user.CreatedBy)));
     }
 
@@ -232,6 +233,7 @@ public class AdminController(
         user.FullName = request.FullName.Trim();
         user.MobileNumber = request.MobileNumber?.Trim();
         user.IsActive = request.IsActive;
+        user.SmartJobAutomationEnabled = request.SmartJobAutomationEnabled;
         user.UpdatedDate = DateTime.UtcNow;
         await db.SaveChangesAsync();
         await activityLog.LogAsync(current.UserId, "AdminUpdatedUser", $"Updated user {user.Email}", HttpContext.Connection.RemoteIpAddress?.ToString());

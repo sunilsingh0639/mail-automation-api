@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using mail_automation.Data;
 using mail_automation.Entities.JobAutomation;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 
 namespace mail_automation.Services.JobAutomation;
@@ -26,8 +27,11 @@ public class ProviderJobDiscoveryService(
     CareerMailerDbContext db,
     IEnumerable<IJobDiscoveryProvider> providers,
     IJobMatchingService matchingService,
+    IDataProtectionProvider dataProtectionProvider,
     ILogger<ProviderJobDiscoveryService> logger) : IProviderJobDiscoveryService
 {
+    private const string JSearchProtectorPurpose = "CareerMailer.JobProviders.JSearch.v1";
+
     public async Task<ProviderDiscoveryResult> ValidateAndDiscoverAsync(
         int userId,
         string providerKey,
@@ -101,6 +105,9 @@ public class ProviderJobDiscoveryService(
             if (preference == null)
                 throw new InvalidOperationException("Save job preferences before discovering jobs.");
 
+            var (jsearchApiKey, jsearchHost) = provider.ProviderKey.Equals("JSearch", StringComparison.OrdinalIgnoreCase)
+                ? DecryptJSearchConfiguration(connection?.EncryptedConfiguration)
+                : (null, null);
             var criteria = new JobSearchCriteria(
                 Deserialize(preference.JobTitles),
                 Deserialize(preference.Keywords),
@@ -110,7 +117,9 @@ public class ProviderJobDiscoveryService(
                 preference.MinExperienceYears,
                 preference.MaxExperienceYears,
                 preference.CountryCode,
-                ParseBoardIdentifiers(connection?.AccountLabel));
+                ParseBoardIdentifiers(connection?.AccountLabel),
+                jsearchApiKey,
+                jsearchHost);
             var jobs = await provider.DiscoverAsync(criteria, ct);
             var (jobsAdded, duplicatesSkipped) = await SaveJobsAsync(userId, provider.ProviderKey, jobs, ct);
 
@@ -189,6 +198,29 @@ public class ProviderJobDiscoveryService(
                 provider.ProviderKey, userId);
             return new(false, 0, 0, message, statusCode);
         }
+    }
+
+    private (string? ApiKey, string? Host) DecryptJSearchConfiguration(string? encryptedConfiguration)
+    {
+        if (string.IsNullOrWhiteSpace(encryptedConfiguration))
+            return (null, null);
+        try
+        {
+            var protector = dataProtectionProvider.CreateProtector(JSearchProtectorPurpose);
+            var json = protector.Unprotect(encryptedConfiguration);
+            var config = JsonSerializer.Deserialize<JSearchStoredConfiguration>(json);
+            return (config?.ApiKey, config?.Host);
+        }
+        catch (CryptographicException)
+        {
+            return (null, null);
+        }
+    }
+
+    private sealed class JSearchStoredConfiguration
+    {
+        public string? ApiKey { get; set; }
+        public string? Host { get; set; }
     }
 
     private async Task<(int jobsAdded, int duplicatesSkipped)> SaveJobsAsync(
